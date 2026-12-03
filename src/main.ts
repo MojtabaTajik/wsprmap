@@ -189,6 +189,7 @@ function setView(v: View) {
   viewStation.hidden = v !== 'station';
   $('viewBalloon').hidden = v !== 'balloon';
   $('feedTitle').textContent = v === 'balloon' ? 'Decoded positions' : 'Latest spots';
+  $('feedBadge').textContent = v === 'balloon' ? 'decoded' : 'sampled';
   globe.setRings(null, []);
   globe.setTrack(null);
   select(null, false);
@@ -567,10 +568,7 @@ function feedSpots(): Spot[] {
   return spots.filter((s) => bandShown(s.band) && (!selected || s.tx === selected || s.rx === selected)).slice(0, 40);
 }
 function renderFeed() {
-  if (view === 'balloon') {
-    $('feedBadge').textContent = 'decoded';
-    return renderBalloonFeed();
-  }
+  if (view === 'balloon') return renderBalloonFeed();
   const list = feedSpots();
   if (!list.length) {
     const hint =
