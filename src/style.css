@@ -45,7 +45,7 @@ ul { list-style: none; padding: 0; }
 .brand { display: flex; align-items: center; gap: 10px; padding-right: 6px; }
 .brand-name { font-weight: 650; font-size: 1.214rem; letter-spacing: -0.02em; }
 .live { display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 8px 14px; border-radius: 999px; font-size: 0.9286rem; color: var(--muted); font-variant-numeric: tabular-nums; transition: color 0.2s, border-color 0.2s; }
-.utc { display: flex; align-items: center; min-height: 40px; padding: 0 14px; border-radius: 999px; font: 500 1rem var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.utc { display: flex; align-items: center; min-height: 40px; padding: 0 12px; border-radius: 999px; font: 500 0.9286rem var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .controls button.txt { font: 650 0.9286rem var(--mono); }
 .live:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.18); }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); position: relative; }
@@ -68,15 +68,13 @@ kbd { font: 500 0.9286rem var(--mono); color: var(--faint); border: 1px solid va
 .suggest .remote { color: var(--muted); font-family: var(--font); }
 
 /* Space weather strip */
-.space { position: fixed; z-index: 9; top: 12px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 18px; padding: 8px 16px 6px; border-radius: 14px; transition: opacity 0.4s; }
+.space { position: fixed; z-index: 9; top: 12px; left: calc(50% + 48px); transform: translateX(-50%); display: flex; align-items: center; gap: 18px; padding: 8px 16px 6px; border-radius: 14px; transition: opacity 0.4s; }
 .space.off { opacity: 0; visibility: hidden; pointer-events: none; }
 .sp-item { display: flex; flex-direction: column; align-items: flex-start; gap: 0; min-width: 52px; }
 .sp-item b { font-size: 1.357rem; font-weight: 650; letter-spacing: -0.03em; line-height: 1.15; font-variant-numeric: tabular-nums; }
 .sp-item small { font-size: 0.9286rem; color: var(--muted); font-weight: 500; }
 .sp-item .label { font-size: 0.8571rem; }
 .sp-chart svg { display: block; overflow: visible; }
-.sp-note { font-size: 0.9286rem; line-height: 1.3; color: var(--faint); max-width: 74px; }
-@media (max-width: 1280px) { .sp-note { display: none; } }
 @media (max-width: 1130px) { .sp-chart { display: none; } .space { gap: 14px; } }
 @media (max-width: 900px) { .space { top: 56px; left: 12px; transform: none; padding: 5px 12px; } .sp-item b { font-size: 1.143rem; } .sp-item { flex-direction: row; align-items: baseline; gap: 6px; } }
 
