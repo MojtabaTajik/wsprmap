@@ -171,3 +171,20 @@ export function callSpotsSql(call: string, minutes: number, limit = 400): string
   const c = sanitizeCall(call);
   return `SELECT ${COLS} FROM wspr.rx WHERE ${since(minutes)} AND (tx_sign = '${c}' OR rx_sign = '${c}') ORDER BY time DESC LIMIT ${Math.round(limit)}`;
 }
+
+/** Spots per hour for the last 24 hours (time column only, so it is cheap). */
+export const activitySql = () =>
+  `SELECT toUnixTimestamp(toStartOfHour(time)) AS t, count() AS c FROM wspr.rx WHERE time > now() - INTERVAL 24 HOUR GROUP BY t ORDER BY t`;
+
+export interface Activity {
+  /** Hour start, unix seconds. */
+  start: number[];
+  counts: number[];
+}
+
+/** Drops the first (cut off) and last (still filling) hour. */
+export function parseActivity(res: { data: unknown[][] }): Activity {
+  const rows = res.data.map((r) => [Number(r[0]), Number(r[1])]);
+  const trimmed = rows.length > 4 ? rows.slice(1, -1) : rows;
+  return { start: trimmed.map((r) => r[0]), counts: trimmed.map((r) => r[1]) };
+}

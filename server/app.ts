@@ -1,5 +1,7 @@
 import { ApiError, type JsonCompact } from '../src/upstream';
 import {
+  activitySql,
+  parseActivity,
   bandsSql,
   buildSpotsSql,
   callSpotsSql,
@@ -129,11 +131,21 @@ export function createApp(opts: AppOptions) {
     },
   });
 
+  const activity = run<null>({
+    parse: () => null,
+    key: () => 'activity',
+    expiry: () => (t) => t + 10 * 60000,
+    async load() {
+      return parseActivity(await upstream(activitySql()));
+    },
+  });
+
   const routes: Record<string, { handle: (q: URLSearchParams) => Promise<{ value: unknown; status: string; age: number }> }> = {
     '/api/stats': stats,
     '/api/spots': spots,
     '/api/call': call,
     '/api/station': station,
+    '/api/activity': activity,
   };
 
   async function handle(req: Request, ip: string): Promise<Response> {

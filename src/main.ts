@@ -8,6 +8,7 @@ import { MAX_ARCS } from './config';
 import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
+import { initSpaceStrip } from './spacebar';
 import { filterByDirection, loadCall, otherEnd, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, type Direction } from './station';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -652,5 +653,6 @@ document.addEventListener('visibilitychange', () => poller.setHidden(document.hi
 // Expose a read-only handle for headless checks.
 (window as unknown as { __wspr: unknown }).__wspr = { get spots() { return spots; }, get stats() { return stats; }, globe };
 
+initSpaceStrip($('space'));
 poller.hidden = document.hidden;
 poller.start();
