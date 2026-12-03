@@ -98,14 +98,33 @@ describe('heatmap grid', () => {
 
 describe('boxesOverlap', () => {
   const box = (latMin: number, latMax: number, lonMin: number, lonMax: number) => ({ latMin, latMax, lonMin, lonMax });
-  it('detects shared area, including shared edges, and accepts separate regions', () => {
+  const loc = (t: string) => boxFromLocator(t)!.box;
+  it('detects shared area and accepts separate regions', () => {
     expect(boxesOverlap(box(40, 60, -10, 30), box(50, 70, 20, 50))).toBe(true);
-    expect(boxesOverlap(box(40, 60, -10, 30), box(40, 60, 30, 50))).toBe(true); // BETWEEN is inclusive: the edge belongs to both
+    expect(boxesOverlap(box(40, 60, -10, 30), box(45, 55, 0, 10))).toBe(true); // one inside the other
     expect(boxesOverlap(box(40, 60, -10, 30), box(30, 50, -100, -60))).toBe(false);
     expect(boxesOverlap(box(40, 60, -10, 30), box(10, 39, -10, 30))).toBe(false);
   });
-  it('handles regions that cross the antimeridian', () => {
+  it('lets regions touch along an edge or at a corner', () => {
+    expect(boxesOverlap(box(40, 60, -10, 30), box(40, 60, 30, 50))).toBe(false); // side by side
+    expect(boxesOverlap(box(40, 60, -10, 30), box(60, 70, -10, 30))).toBe(false); // stacked
+    expect(boxesOverlap(box(40, 60, -10, 30), box(60, 70, 30, 50))).toBe(false); // corner
+  });
+  it('accepts adjacent locator squares picked on the globe', () => {
+    const jn = loc('JN');
+    const jo = loc('JO');
+    expect(boxesOverlap(jn, jo)).toBe(false);
+    expect(boxesOverlap(jn, jn)).toBe(true);
+    expect(boxesOverlap(loc('FN31'), loc('FN32'))).toBe(false);
+    expect(boxesOverlap(loc('FN31'), loc('FN41'))).toBe(false);
+    expect(boxesOverlap(loc('FN31'), loc('FN42'))).toBe(false); // corner
+    expect(boxesOverlap(loc('FN31'), loc('FN31'))).toBe(true);
+  });
+  it('treats the antimeridian consistently', () => {
+    expect(boxesOverlap(loc('AA'), loc('RA'))).toBe(false); // either side of +-180
+    expect(boxesOverlap(loc('RA'), loc('AA'))).toBe(false);
     expect(boxesOverlap(box(-50, -10, 150, -170), box(-40, -20, 170, 180))).toBe(true);
     expect(boxesOverlap(box(-50, -10, 150, -170), box(-40, -20, -160, -100))).toBe(false);
+    expect(boxesOverlap(box(-50, -10, 150, -170), box(-40, -20, -175, -165))).toBe(true);
   });
 });

@@ -220,11 +220,16 @@ function boxCond(p: 'tx' | 'rx', b: Box): string {
   return `(${p}_lat BETWEEN ${num(b.latMin)} AND ${num(b.latMax)} AND ${lon})`;
 }
 
-/** True when the two regions share any point. Direction A to B / B to A is meaningless then. */
+/**
+ * True when the two regions share area. Regions that only touch along an edge or at a corner do not overlap:
+ * adjacent locator squares (JN vs JO, FN31 vs FN32, FN31 vs FN42) are fine. Spot positions are locator centres and
+ * box edges are whole degrees, so a touching edge cannot hold an ambiguous spot. A region with lonMin > lonMax
+ * crosses the antimeridian; -180 and 180 are the same meridian, so regions on either side of it only touch.
+ */
 export function boxesOverlap(a: Box, b: Box): boolean {
-  if (a.latMin > b.latMax || b.latMin > a.latMax) return false;
-  const spans = (x: Box): [number, number][] => (x.lonMin <= x.lonMax ? [[x.lonMin, x.lonMax]] : [[x.lonMin, 180], [-180, x.lonMax]]);
-  return spans(a).some(([a0, a1]) => spans(b).some(([b0, b1]) => a0 <= b1 && b0 <= a1));
+  if (a.latMin >= b.latMax || b.latMin >= a.latMax) return false;
+  const spans = (x: Box): [number, number][] => (x.lonMin < x.lonMax ? [[x.lonMin, x.lonMax]] : [[x.lonMin, 180], [-180, x.lonMax]]);
+  return spans(a).some(([a0, a1]) => spans(b).some(([b0, b1]) => a0 < b1 && b0 < a1));
 }
 
 export const PATH_DAYS = 30;

@@ -401,6 +401,7 @@ describe('path regions', () => {
     expect((await r.json()).error).toMatch(/overlap/i);
     expect(upstream).not.toHaveBeenCalled();
     expect((await get(app, '/api/path?a=40,60,-10,30&b=30,50,-100,-60', 'other')).status).toBe(200);
+    expect((await get(app, '/api/path?a=40,50,0,2&b=50,51,2,4', 'o2')).status).toBe(200); // corner-adjacent squares are fine
   });
 });
 
