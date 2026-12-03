@@ -30,7 +30,10 @@ export function initPathExplorer(globe: WsprGlobe) {
     const btns = [...el.querySelectorAll<HTMLElement>('button')];
     const i = btns.findIndex((b) => b.dataset[attr] === value);
     (el.querySelector('.thumb') as HTMLElement).style.transform = `translateX(${i * 100}%)`;
-    btns.forEach((b, k) => b.classList.toggle('on', k === i));
+    btns.forEach((b, k) => {
+      b.classList.toggle('on', k === i);
+      b.setAttribute('aria-pressed', String(k === i));
+    });
   }
 
   function paintRegions() {

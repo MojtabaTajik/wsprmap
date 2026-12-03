@@ -104,7 +104,7 @@ const win = () => poller.win;
 
 // ---- Segmented controls ----
 function buildSeg(el: HTMLElement, items: TimeWindow[], onPick: (w: TimeWindow) => void) {
-  el.innerHTML = '<span class="thumb"></span>' + items.map((w) => `<button role="tab" data-win="${w.id}">${w.label}</button>`).join('');
+  el.innerHTML = '<span class="thumb"></span>' + items.map((w) => `<button data-win="${w.id}">${w.label}</button>`).join('');
   el.addEventListener('click', (e) => {
     const w = items.find((x) => x.id === (e.target as HTMLElement).closest('button')?.dataset.win);
     if (w) onPick(w);
@@ -112,7 +112,10 @@ function buildSeg(el: HTMLElement, items: TimeWindow[], onPick: (w: TimeWindow) 
 }
 function paintSeg(el: HTMLElement, index: number) {
   (el.querySelector('.thumb') as HTMLElement).style.transform = `translateX(${index * 100}%)`;
-  el.querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === index));
+  el.querySelectorAll('button').forEach((b, k) => {
+    b.classList.toggle('on', k === index);
+    b.setAttribute('aria-pressed', String(k === index));
+  });
 }
 const winEl = $('windows');
 buildSeg(winEl, WINDOWS, (w) => {
@@ -184,8 +187,7 @@ function setView(v: View) {
   lookupCtrl?.abort();
   extraSpots.clear();
   paintSeg(modesEl, VIEWS.indexOf(v));
-  modesEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.mode === v));
-  viewExplore.hidden = v !== 'global';
+    viewExplore.hidden = v !== 'global';
   viewStation.hidden = v !== 'station';
   $('viewBalloon').hidden = v !== 'balloon';
   $('feedTitle').textContent = v === 'balloon' ? 'Decoded positions' : 'Latest spots';

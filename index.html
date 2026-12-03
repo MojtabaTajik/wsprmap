@@ -9,7 +9,7 @@
     <title>Skywave | Live WSPR propagation</title>
   </head>
   <body>
-    <div id="globe" aria-label="3D globe of live WSPR spots"></div>
+    <div id="globe" role="img" aria-label="3D globe of live WSPR spots. The band table in the left panel gives the same information as text."></div>
     <div class="vignette"></div>
 
     <header class="topbar">
@@ -41,14 +41,14 @@
       </nav>
 
       <aside class="panel glass panel-left" id="panelExplore">
-        <div class="seg three" id="modes" role="tablist" aria-label="View">
+        <div class="seg three" id="modes" role="group" aria-label="View">
           <span class="thumb"></span>
-          <button role="tab" data-mode="global" class="on">Explore</button>
-          <button role="tab" data-mode="station">Station</button>
-          <button role="tab" data-mode="balloon">Balloon</button>
+          <button data-mode="global" class="on">Explore</button>
+          <button data-mode="station">Station</button>
+          <button data-mode="balloon">Balloon</button>
         </div>
         <div class="view" id="viewExplore">
-        <div class="seg" id="windows" role="tablist" aria-label="Time window"></div>
+        <div class="seg" id="windows" role="group" aria-label="Time window"></div>
 
         <section class="hero-stat">
           <div class="label">Spots in window</div>
@@ -86,13 +86,13 @@
               <div><div class="label">My station</div><div class="station-call mono" id="myCall"></div><div class="station-sub" id="myLoc"></div></div>
               <button class="link" id="changeCall">Change</button>
             </div>
-            <div class="seg three" id="dirSeg" role="tablist" aria-label="Direction">
+            <div class="seg three" id="dirSeg" role="group" aria-label="Direction">
               <span class="thumb"></span>
               <button data-dir="both" class="on">Both</button>
               <button data-dir="heardMe">Heard me</button>
               <button data-dir="iHeard">I heard</button>
             </div>
-            <div class="seg three" id="stationWindows" role="tablist" aria-label="Station window"><span class="thumb"></span></div>
+            <div class="seg three" id="stationWindows" role="group" aria-label="Station window"><span class="thumb"></span></div>
             <div class="stat-grid" id="stationStats"></div>
             <div class="chips-inline" id="stationBands"></div>
             <section>
@@ -119,7 +119,7 @@
               <div><div class="label">Balloon</div><div class="station-call mono" id="balName"></div><div class="station-sub" id="balSub"></div></div>
               <button class="link" id="balChange">Change</button>
             </div>
-            <div class="seg three" id="balDays" role="tablist" aria-label="Period"><span class="thumb"></span></div>
+            <div class="seg three" id="balDays" role="group" aria-label="Period"><span class="thumb"></span></div>
             <div class="stat-grid" id="balStats"></div>
             <section>
               <div class="section-head"><span class="label">Altitude</span><span class="badge" id="altNote"></span></div>
@@ -163,8 +163,8 @@
         </div>
         <div class="chips-inline presets" id="pathPresets"></div>
         <div class="path-toolbar">
-          <div class="seg two" id="metricSeg"><span class="thumb"></span><button data-metric="count" class="on">Spot count</button><button data-metric="snr">Median SNR</button></div>
-          <div class="seg three" id="pathDirSeg"><span class="thumb"></span><button data-pdir="ab" class="on">A → B</button><button data-pdir="ba">B → A</button><button data-pdir="both">Both</button></div>
+          <div class="seg two" id="metricSeg" role="group" aria-label="Metric"><span class="thumb"></span><button data-metric="count" class="on">Spot count</button><button data-metric="snr">Median SNR</button></div>
+          <div class="seg three" id="pathDirSeg" role="group" aria-label="Direction"><span class="thumb"></span><button data-pdir="ab" class="on">A → B</button><button data-pdir="ba">B → A</button><button data-pdir="both">Both</button></div>
         </div>
         <div class="heat" id="heat" aria-live="polite"></div>
         <div class="heat-foot" id="heatFoot"></div>
@@ -174,7 +174,7 @@
 
     <div id="tooltip" class="tooltip glass" hidden></div>
 
-    <div id="overlay" class="overlay">
+    <div id="overlay" class="overlay" role="status" aria-live="polite">
       <div class="overlay-card glass">
         <div class="spinner"></div>
         <div class="overlay-title" id="overlayTitle">Tuning in</div>
@@ -182,7 +182,7 @@
         <button id="retry" class="btn" hidden>Try again</button>
       </div>
     </div>
-    <div id="toast" class="toast glass" hidden></div>
+    <div id="toast" class="toast glass" role="status" aria-live="polite" hidden></div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -2,7 +2,7 @@ import { escapeHtml } from './format';
 import { activityPoints, fetchSpace, kpBars, kpLevel, type SpaceData } from './space';
 
 const W = 260;
-const H = 50;
+const H = 56;
 const REFRESH_MS = 10 * 60000;
 
 const utc = (ms: number) => new Date(ms).toISOString().slice(11, 16);
@@ -22,7 +22,7 @@ function chart(d: SpaceData, now: number): string {
     const lvl = kpLevel(b.kp);
     svg += `<rect x="${(b.x + 0.5).toFixed(1)}" y="34" width="${Math.max(0, b.w - 1).toFixed(1)}" height="8" rx="2" fill="${lvl.color}" opacity=".85"><title>Kp ${b.kp.toFixed(1)} (${lvl.label}) from ${utc(b.at)} UTC</title></rect>`;
   }
-  svg += `<text x="0" y="${H - 1}" fill="#5d667d" font-size="8">−24h</text><text x="${W}" y="${H - 1}" fill="#5d667d" font-size="8" text-anchor="end">now</text>`;
+  svg += `<text x="0" y="${H - 2}" fill="#98a1b7" font-size="12">−24h</text><text x="${W}" y="${H - 2}" fill="#98a1b7" font-size="12" text-anchor="end">now</text>`;
   return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Spots per hour and Kp over the last 24 hours">${svg}</svg>`;
 }
 
