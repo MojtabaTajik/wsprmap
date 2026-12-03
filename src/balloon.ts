@@ -203,10 +203,19 @@ export function cleanFixes(fixes: Fix[]): Fix[] {
   };
   // Longest chain in which every fix is reachable from the one before it. One bad fix, even the first,
   // is left out without taking the good track after it along. Ties go to the more recent chain.
+  // Fixes 6 h or more apart are always consistent, so for those only the best chain so far matters (a running
+  // maximum); only the fixes of the last 6 h need the speed check. That keeps this near-linear on 7 days of data.
   const len = new Array<number>(same.length).fill(1);
   const from = new Array<number>(same.length).fill(-1);
-  for (let i = 1; i < same.length; i++) {
-    for (let j = 0; j < i; j++) if (len[j] + 1 >= len[i] && ok(same[j], same[i])) (len[i] = len[j] + 1), (from[i] = j);
+  let old = -1; // index of the longest chain among fixes at least 6 h older
+  let ptr = 0;
+  for (let i = 0; i < same.length; i++) {
+    while (ptr < i && same[ptr].t <= same[i].t - 6 * 3600) {
+      if (old < 0 || len[ptr] >= len[old]) old = ptr;
+      ptr++;
+    }
+    if (old >= 0) (len[i] = len[old] + 1), (from[i] = old);
+    for (let j = ptr; j < i; j++) if (len[j] + 1 >= len[i] && ok(same[j], same[i])) (len[i] = len[j] + 1), (from[i] = j);
   }
   let end = 0;
   for (let i = 1; i < same.length; i++) if (len[i] >= len[end]) end = i;

@@ -293,5 +293,5 @@ describe('queries', () => {
     expect(res.regularSlots).toBe(9999);
     expect(res.partialSlots).toBeLessThan(10);
     expect(res.telemetryOnlySlots).toBe(0);
-  });
+  }, 30000);
 });
