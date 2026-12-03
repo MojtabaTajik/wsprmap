@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { arcPoints, subsolarPoint, toCartesian } from './geo';
 import { ago, distParts, fmtDist, fmtSpeed, getUnit, ringLabel, setUnit, utcZ } from './format';
 import { bandInfo, bandStatus } from './bands';
+import { feedOrder } from './feed';
+import type { Spot } from './sql';
 import { bandsSql, buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, parseStationAgg, parseStats, planSampling, sanitizeCall, stationAggSql, WINDOWS } from './sql';
 
 describe('geo', () => {
@@ -152,5 +154,13 @@ describe('distance units', () => {
     expect(ringLabel(500)).toBe('311 mi');
     setUnit('km');
     expect(fmtSpeed(122)).toBe('122 km/h');
+  });
+});
+
+describe('feed order', () => {
+  it('puts the newest cycle first and the longest path first inside a cycle', () => {
+    const mk = (id: number, t: number, dist: number) => ({ id, t, dist }) as unknown as Spot;
+    const out = [mk(1, 100, 5), mk(2, 200, 10), mk(3, 200, 900), mk(4, 100, 50)].sort(feedOrder).map((s) => s.id);
+    expect(out).toEqual([3, 2, 4, 1]);
   });
 });

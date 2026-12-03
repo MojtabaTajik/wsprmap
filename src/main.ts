@@ -9,6 +9,7 @@ import { ago, countTo, distParts, escapeHtml, fmtCompact, fmtDist, fmtInt, fmtSp
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
 import { BALLOON_DAYS, knToKmh, parseId13, parseSavedBalloon, validateBalloon, type BalloonResult } from './balloon';
+import { DX_KM, feedOrder } from './feed';
 import { initPathExplorer } from './pathui';
 import { initSpaceStrip } from './spacebar';
 import { filterByDirection, loadCall, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, viewFromAgg, viewFromSample, type Direction, type StationView } from './station';
@@ -27,6 +28,7 @@ const bandShown = (b: number) => (solo ? solo.has(b) : !hiddenBands.has(b));
 let rotate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let selected: string | null = null;
 let pinned: number | null = null;
+let dxOnly = false;
 let seenFeed = new Set<number>();
 let lookupCtrl: AbortController | null = null;
 
@@ -611,7 +613,10 @@ function afterFilter() {
 // ---- Feed ----
 const feedEl = $('feed');
 function feedSpots(): Spot[] {
-  return spots.filter((s) => bandShown(s.band) && (!selected || s.tx === selected || s.rx === selected)).slice(0, 40);
+  return spots
+    .filter((s) => bandShown(s.band) && (!selected || s.tx === selected || s.rx === selected) && (!dxOnly || s.dist >= DX_KM))
+    .sort(feedOrder)
+    .slice(0, 40);
 }
 function renderFeed() {
   if (view === 'balloon') return renderBalloonFeed();
@@ -629,11 +634,14 @@ function renderFeed() {
     return;
   }
   const first = seenFeed.size === 0;
+  let cycle = -1;
   feedEl.innerHTML = list
     .map((s) => {
+      const head = view === 'global' && s.t !== cycle ? `<li class="cyc" aria-hidden="true">${utcZ(s.t)} cycle</li>` : '';
+      cycle = s.t;
       const b = bandInfo(s.band);
       const fresh = !first && !seenFeed.has(s.id);
-      return `<li data-id="${s.id}" tabindex="0" class="${fresh ? 'enter' : ''}" style="--c:${b.color}"><span class="dot"></span>
+      return `${head}<li data-id="${s.id}" tabindex="0" class="${fresh ? 'enter' : ''}" style="--c:${b.color}"><span class="dot"></span>
         <span class="calls"><button class="cs" data-call="${escapeHtml(s.tx)}" title="Show ${escapeHtml(s.tx)}">${escapeHtml(s.tx)}</button><i>→</i><button class="cs" data-call="${escapeHtml(s.rx)}" title="Show ${escapeHtml(s.rx)}">${escapeHtml(s.rx)}</button></span><span class="ago">${utcZ(s.t)}</span>
         <span class="meta">${b.label} · ${snrText(s.snr)} · ${fmtDist(s.dist)}</span></li>`;
     })
@@ -894,6 +902,13 @@ function showToast(msg: string) {
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (t.hidden = true), 7000);
 }
+const dxBtn = $('dxOnly');
+dxBtn.addEventListener('click', () => {
+  dxOnly = !dxOnly;
+  dxBtn.setAttribute('aria-pressed', String(dxOnly));
+  dxBtn.classList.toggle('on', dxOnly);
+  renderFeed();
+});
 $('filterChip').addEventListener('click', () => select(null, false));
 $('retry').addEventListener('click', () => poller.retryNow());
 
@@ -915,6 +930,30 @@ $('btnNight').addEventListener('click', () => {
   globe.setNightShading(night);
   paintToggle($('btnNight'), night);
 });
+const helpModal = $('helpModal');
+function openHelp() {
+  helpModal.hidden = false;
+  $('helpClose').focus();
+}
+function closeHelp() {
+  helpModal.hidden = true;
+  try {
+    localStorage.setItem('skywave.seenHelp', '1');
+  } catch {
+    /* shown again next time */
+  }
+}
+$('btnHelp').addEventListener('click', openHelp);
+$('helpClose').addEventListener('click', closeHelp);
+$('helpOk').addEventListener('click', closeHelp);
+helpModal.addEventListener('click', (e) => e.target === helpModal && closeHelp());
+window.addEventListener('keydown', (e) => e.key === 'Escape' && !helpModal.hidden && closeHelp());
+try {
+  if (!localStorage.getItem('skywave.seenHelp')) setTimeout(openHelp, 1500);
+} catch {
+  /* no storage: skip the first-visit card */
+}
+
 const unitBtn = $('btnUnits');
 function paintUnit() {
   unitBtn.textContent = getUnit();

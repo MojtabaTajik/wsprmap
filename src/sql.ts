@@ -223,7 +223,7 @@ export const PATH_DAYS = 30;
  * Only numbers from `Box` reach the SQL, and they are validated by parseBox.
  */
 export function pathSql(a: Box, b: Box, days = PATH_DAYS): string {
-  return `SELECT band, toHour(time) AS h, if(${boxCond('tx', a)}, 0, 1) AS d, count() AS n, quantile(0.5)(snr) AS med
+  return `SELECT band, toHour(time) AS h, if(${boxCond('tx', a)}, 0, 1) AS d, count() AS n, quantile(0.5)(snr) AS med, uniq(tx_sign) AS u
     FROM wspr.rx WHERE time > now() - INTERVAL ${Math.round(days)} DAY AND distance > 0
     AND ((${boxCond('tx', a)} AND ${boxCond('rx', b)}) OR (${boxCond('tx', b)} AND ${boxCond('rx', a)}))
     GROUP BY band, h, d ORDER BY band, h`;
@@ -235,11 +235,13 @@ export interface PathRow {
   dir: 0 | 1;
   n: number;
   med: number;
+  /** Distinct transmitters heard in this cell. */
+  tx: number;
 }
 
 export function parsePath(res: { data: unknown[][] }): PathRow[] {
   return res.data
-    .map((r) => ({ band: Number(r[0]), hour: Number(r[1]), dir: (Number(r[2]) ? 1 : 0) as 0 | 1, n: Number(r[3]), med: Number(r[4]) }))
+    .map((r) => ({ band: Number(r[0]), hour: Number(r[1]), dir: (Number(r[2]) ? 1 : 0) as 0 | 1, n: Number(r[3]), med: Number(r[4]), tx: Number(r[5] ?? 0) }))
     .filter((r) => KNOWN_BANDS.has(r.band) && r.hour >= 0 && r.hour < 24 && r.n > 0);
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boxFromLocator, buildGrid, cellColor, locatorPrefix } from './path';
+import { boxFromLocator, buildGrid, cellColor, cellInk, locatorPrefix } from './path';
 import { boxParam, parseBox, parsePath, pathSql, type PathRow } from './sql';
 import { fromCartesian, toCartesian } from './geo';
 
@@ -47,17 +47,18 @@ describe('path query', () => {
     for (const bad of [null, '', '1,2,3', '62,36,0,10', '0,95,0,10', '0,10,0,200', '0,10,5,5', "0,10,0,1;DROP", 'a,b,c,d', '0,10,0,10,5']) expect(parseBox(bad)).toBeNull();
   });
   it('parses rows and drops unknown bands', () => {
-    const rows = parsePath({ data: [[14, 7, 0, 12, -18.5], [2301, 7, 0, 5, -10], [14, 30, 0, 1, -1], [14, 8, 1, 0, -5]] });
-    expect(rows).toEqual([{ band: 14, hour: 7, dir: 0, n: 12, med: -18.5 }]);
+    const rows = parsePath({ data: [[14, 7, 0, 12, -18.5, 4], [2301, 7, 0, 5, -10, 1], [14, 30, 0, 1, -1, 1], [14, 8, 1, 0, -5, 0]] });
+    expect(rows).toEqual([{ band: 14, hour: 7, dir: 0, n: 12, med: -18.5, tx: 4 }]);
+    expect(parsePath({ data: [[14, 7, 0, 12, -18.5]] })[0].tx).toBe(0);
   });
 });
 
 describe('heatmap grid', () => {
   const rows: PathRow[] = [
-    { band: 14, hour: 7, dir: 0, n: 100, med: -20 },
-    { band: 14, hour: 7, dir: 1, n: 300, med: -10 },
-    { band: 14, hour: 8, dir: 0, n: 2, med: -5 },
-    { band: 7, hour: 22, dir: 1, n: 10, med: -25 },
+    { band: 14, hour: 7, dir: 0, n: 100, med: -20, tx: 5 },
+    { band: 14, hour: 7, dir: 1, n: 300, med: -10, tx: 7 },
+    { band: 14, hour: 8, dir: 0, n: 2, med: -5, tx: 1 },
+    { band: 7, hour: 22, dir: 1, n: 10, med: -25, tx: 2 },
   ];
   it('picks a direction or sums both', () => {
     const ab = buildGrid(rows, 'ab', 'count');
@@ -80,8 +81,17 @@ describe('heatmap grid', () => {
     expect(busy.intensity).toBe(1);
     expect(g.rows[1].cells[8]!.intensity).toBeLessThan(0.5);
   });
-  it('colors cells from the band color', () => {
-    expect(cellColor(14, 1)).toBe('rgb(61,220,151)');
-    expect(cellColor(14, 0)).not.toBe(cellColor(14, 1));
+  it('sums transmitters over the directions shown', () => {
+    expect(buildGrid(rows, 'ab', 'count').rows[0].cells[7]?.tx).toBe(5);
+    expect(buildGrid(rows, 'both', 'count').rows[1].cells[7]?.tx).toBe(12);
+  });
+  it('uses one hue whose lightness rises with the value, independent of band', () => {
+    const lightness = (c: string) => Number(/(\d+)%\)$/.exec(c)![1]);
+    const hues = [0, 0.3, 0.7, 1].map(cellColor);
+    expect(new Set(hues.map((c) => c.split(' ')[0])).size).toBe(1);
+    const l = hues.map(lightness);
+    expect([...l].sort((a, b) => a - b)).toEqual(l);
+    expect(cellInk(0)).toBe('#e9edf7');
+    expect(cellInk(1)).toBe('#05070d');
   });
 });

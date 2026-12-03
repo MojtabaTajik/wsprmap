@@ -147,14 +147,14 @@ describe('app', () => {
     const app = createApp({
       upstream: async (sql) => {
         sqls.push(sql);
-        return { data: [[14, 7, 0, 12, -18], [14, 7, 1, 20, -15]] };
+        return { data: [[14, 7, 0, 12, -18, 3], [14, 7, 1, 20, -15, 6]] };
       },
     });
     expect((await get(app, '/api/path?a=36,62,-10,30')).status).toBe(400);
     expect((await get(app, '/api/path?a=36,62,-10,30&b=0,5,0,0')).status).toBe(400);
     expect(sqls).toHaveLength(0);
     const ok = await get(app, '/api/path?a=36,62,-10,30&b=24,46,122,146');
-    expect(await ok.json()).toEqual([{ band: 14, hour: 7, dir: 0, n: 12, med: -18 }, { band: 14, hour: 7, dir: 1, n: 20, med: -15 }]);
+    expect(await ok.json()).toEqual([{ band: 14, hour: 7, dir: 0, n: 12, med: -18, tx: 3 }, { band: 14, hour: 7, dir: 1, n: 20, med: -15, tx: 6 }]);
     expect(sqls).toHaveLength(1);
     expect(sqls[0]).toContain('GROUP BY band, h, d');
     const again = await get(app, '/api/path?a=36.2,62,-10,30&b=24,46,122,146'); // rounds to the same key

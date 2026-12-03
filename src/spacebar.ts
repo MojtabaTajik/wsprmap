@@ -3,6 +3,7 @@ import { activityPoints, fetchSpace, kpBars, kpLevel, type SpaceData } from './s
 
 const W = 260;
 const H = 56;
+const LEG = 72;
 const REFRESH_MS = 10 * 60000;
 
 const utc = (ms: number) => new Date(ms).toISOString().slice(11, 16);
@@ -22,8 +23,9 @@ function chart(d: SpaceData, now: number): string {
     const lvl = kpLevel(b.kp);
     svg += `<rect x="${(b.x + 0.5).toFixed(1)}" y="34" width="${Math.max(0, b.w - 1).toFixed(1)}" height="8" rx="2" fill="${lvl.color}" opacity=".85"><title>Kp ${b.kp.toFixed(1)} (${lvl.label}) from ${utc(b.at)} UTC</title></rect>`;
   }
-  svg += `<text x="0" y="${H - 2}" fill="#98a1b7" font-size="12">−24h</text><text x="${W}" y="${H - 2}" fill="#98a1b7" font-size="12" text-anchor="end">now</text>`;
-  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Spots per hour and Kp over the last 24 hours">${svg}</svg>`;
+  svg += `<path d="M0,${LEG - 4} h12" stroke="#7da2ff" stroke-width="2"/><text x="16" y="${LEG}" fill="#b3bbcd" font-size="12">spots per hour</text><rect x="116" y="${LEG - 9}" width="10" height="8" rx="2" fill="#b3bbcd"/><text x="130" y="${LEG}" fill="#b3bbcd" font-size="12">Kp (3 h)</text>
+  <text x="0" y="${H - 2}" fill="#98a1b7" font-size="12">−24h</text><text x="${W}" y="${H - 2}" fill="#98a1b7" font-size="12" text-anchor="end">now</text>`;
+  return `<svg viewBox="0 0 ${W} ${LEG + 3}" width="${W}" height="${LEG + 3}" role="img" aria-label="Spots per hour and Kp over the last 24 hours">${svg}</svg>`;
 }
 
 export function render(d: SpaceData, now = Date.now()): string {
@@ -31,11 +33,11 @@ export function render(d: SpaceData, now = Date.now()): string {
   const lvl = kp === null ? null : kpLevel(kp);
   const sfiAge = d.sfi ? Math.max(0, Math.round((now - d.sfi.at) / 3600000)) : 0;
   const sfi = d.sfi
-    ? `<div class="sp-item" title="10.7 cm solar flux, observed ${sfiAge} h ago${d.sfi.mean90 ? `. 90-day mean ${Math.round(d.sfi.mean90)}.` : '.'}"><span class="label">SFI</span><b>${Math.round(d.sfi.flux)}</b><small>10.7 cm</small></div>`
+    ? `<div class="sp-item" title="10.7 cm solar flux, observed ${sfiAge} h ago${d.sfi.mean90 ? `. 90-day mean ${Math.round(d.sfi.mean90)}.` : '.'}"><span class="label">SFI</span><b>${Math.round(d.sfi.flux)}</b><small>10.7 cm · ${utc(d.sfi.at)}z</small></div>`
     : `<div class="sp-item"><span class="label">SFI</span><b>–</b><small>n/a</small></div>`;
   const kpItem =
     kp !== null && lvl
-      ? `<div class="sp-item" title="Planetary K index, latest 1-minute estimate"><span class="label">Kp</span><b style="color:${lvl.color}">${kp.toFixed(1)}</b><small style="color:${lvl.color}">${escapeHtml(lvl.label)}</small></div>`
+      ? `<div class="sp-item" title="Planetary K index, latest 1-minute estimate"><span class="label">Kp</span><b style="color:${lvl.color}">${kp.toFixed(1)}</b><small style="color:${lvl.color}">${escapeHtml(lvl.label)}${d.kpAt ? ` · ${utc(d.kpAt)}z` : ''}</small></div>`
       : `<div class="sp-item"><span class="label">Kp</span><b>–</b><small>n/a</small></div>`;
   return `${sfi}${kpItem}<div class="sp-chart">${chart(d, now)}</div>
     <div class="sp-note" title="Same-day solar flux correlates poorly with actual band conditions. Treat this as background, not a prediction.">Context, not<br/>a forecast</div>`;

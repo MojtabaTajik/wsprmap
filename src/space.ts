@@ -19,6 +19,8 @@ export interface KpPoint {
 export interface SpaceData {
   sfi: Sfi | null;
   kpNow: number | null;
+  /** Time of the latest 1-minute Kp estimate, ms. */
+  kpAt: number | null;
   kp: KpPoint[];
   activity: Activity | null;
   fetchedAt: number;
@@ -59,6 +61,12 @@ export function parseKpNow(json: unknown): number | null {
   return Number.isFinite(kp) ? kp : null;
 }
 
+export function parseKpNowAt(json: unknown): number | null {
+  if (!Array.isArray(json) || !json.length) return null;
+  const at = tagMs((json[json.length - 1] as Record<string, unknown>).time_tag);
+  return Number.isFinite(at) ? at : null;
+}
+
 export interface KpLevel {
   label: string;
   color: string;
@@ -66,13 +74,14 @@ export interface KpLevel {
 
 /** NOAA G-scale starts at Kp 5 (G1). Below that: quiet, unsettled, active. */
 export function kpLevel(kp: number): KpLevel {
-  if (kp < 3) return { label: 'Quiet', color: '#3ddc97' };
-  if (kp < 4) return { label: 'Unsettled', color: '#a8e063' };
-  if (kp < 5) return { label: 'Active', color: '#ffe066' };
-  if (kp < 6) return { label: 'G1 storm', color: '#ffb454' };
-  if (kp < 7) return { label: 'G2 storm', color: '#ff8f5a' };
-  if (kp < 8) return { label: 'G3 storm', color: '#ff6b8b' };
-  return { label: 'G4+ storm', color: '#f472b6' };
+  // Grey, amber, red: a scale of its own, so it is not mistaken for the band colors.
+  if (kp < 3) return { label: 'Quiet', color: '#b3bbcd' };
+  if (kp < 4) return { label: 'Unsettled', color: '#f5c04d' };
+  if (kp < 5) return { label: 'Active', color: '#f5c04d' };
+  if (kp < 6) return { label: 'G1 storm', color: '#ff8a4c' };
+  if (kp < 7) return { label: 'G2 storm', color: '#ff8a4c' };
+  if (kp < 8) return { label: 'G3 storm', color: '#ff5470' };
+  return { label: 'G4+ storm', color: '#ff5470' };
 }
 
 export const xFor = (t: number, t0: number, t1: number, width: number) => Math.min(width, Math.max(0, ((t - t0) / (t1 - t0)) * width));
@@ -117,6 +126,7 @@ export async function fetchSpace(signal?: AbortSignal): Promise<SpaceData> {
     sfi: parseSfi(val(sfi)),
     kp: parseKp3h(val(kp3)),
     kpNow: parseKpNow(val(kp1)),
+    kpAt: parseKpNowAt(val(kp1)),
     activity: val(act),
     fetchedAt: Date.now(),
   };

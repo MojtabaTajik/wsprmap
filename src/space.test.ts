@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { activityPoints, kpBars, kpLevel, parseKp3h, parseKpNow, parseSfi, xFor } from './space';
+import { activityPoints, kpBars, kpLevel, parseKp3h, parseKpNow, parseKpNowAt, parseSfi, xFor } from './space';
 import { parseActivity } from './sql';
+
+describe('kp scale and time', () => {
+  it('uses grey, amber, red and never a band color', () => {
+    expect(kpLevel(1).color).toBe('#b3bbcd');
+    expect(kpLevel(4).color).toBe('#f5c04d');
+    expect(kpLevel(8).color).toBe('#ff5470');
+  });
+  it('reads the time of the latest 1-minute estimate', () => {
+    expect(parseKpNowAt([{ time_tag: '2026-12-03T20:41:00', estimated_kp: 0.3 }])).toBe(Date.UTC(2026, 11, 3, 20, 41));
+    expect(parseKpNowAt([])).toBeNull();
+  });
+});
 
 describe('space weather parsing (shapes copied from the live NOAA files)', () => {
   it('takes the newest SFI reading and the 90-day mean when present', () => {

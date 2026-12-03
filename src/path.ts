@@ -1,4 +1,3 @@
-import { bandInfo, hexToRgb } from './bands';
 import { PATH_DAYS, type Box, type PathRow } from './sql';
 
 export interface Region {
@@ -56,6 +55,8 @@ export interface Cell {
   n: number;
   /** Median SNR (count-weighted mean of the two directions when both are shown). */
   med: number;
+  /** Distinct transmitters (summed over the directions shown). */
+  tx: number;
   /** 0..1 */
   intensity: number;
 }
@@ -71,14 +72,15 @@ export interface Grid {
 export const MIN_SNR_SAMPLES = 3;
 
 export function buildGrid(rows: PathRow[], dir: PathDir, metric: Metric): Grid {
-  const acc = new Map<number, ({ n: number; sum: number } | null)[]>();
+  const acc = new Map<number, ({ n: number; sum: number; tx: number } | null)[]>();
   let total = 0;
   for (const r of rows) {
     if (dir === 'ab' && r.dir !== 0) continue;
     if (dir === 'ba' && r.dir !== 1) continue;
     const line = acc.get(r.band) ?? new Array(24).fill(null);
-    const c = line[r.hour] ?? { n: 0, sum: 0 };
+    const c = line[r.hour] ?? { n: 0, sum: 0, tx: 0 };
     c.n += r.n;
+    c.tx += r.tx;
     c.sum += r.med * r.n;
     line[r.hour] = c;
     acc.set(r.band, line);
@@ -95,21 +97,24 @@ export function buildGrid(rows: PathRow[], dir: PathDir, metric: Metric): Grid {
         const med = c.sum / c.n;
         if (metric === 'snr') {
           if (c.n < MIN_SNR_SAMPLES) return null;
-          return { n: c.n, med, intensity: Math.min(1, Math.max(0.08, (med + 30) / 30)) };
+          return { n: c.n, med, tx: c.tx, intensity: Math.min(1, Math.max(0.08, (med + 30) / 30)) };
         }
-        return { n: c.n, med, intensity: Math.max(0.08, Math.log1p(c.n) / Math.log1p(maxN)) };
+        return { n: c.n, med, tx: c.tx, intensity: Math.max(0.08, Math.log1p(c.n) / Math.log1p(maxN)) };
       }),
     }));
   return { rows: out, total };
 }
 
-/** CSS color for a cell: the band color at the cell intensity, blended toward the dark panel. */
-export function cellColor(band: number, intensity: number): string {
-  const [r, g, b] = hexToRgb(bandInfo(band).color);
-  const k = 0.1 + 0.9 * intensity;
-  const base = [14, 18, 30];
-  const mix = (c: number, i: number) => Math.round(base[i] + (c * 255 - base[i]) * k);
-  return `rgb(${mix(r, 0)},${mix(g, 1)},${mix(b, 2)})`;
+/**
+ * One sky-blue hue, dark to bright. Lightness alone carries the value, so it reads in greyscale and for
+ * color-vision deficiency, and it never reuses the band colors (those name bands, not intensity).
+ */
+export function cellColor(intensity: number): string {
+  const k = Math.min(1, Math.max(0, intensity));
+  return `hsl(205 ${Math.round(55 + 30 * k)}% ${Math.round(14 + 58 * k)}%)`;
 }
+
+/** Text that stays readable on a cell of this intensity. */
+export const cellInk = (intensity: number) => (14 + 58 * Math.min(1, Math.max(0, intensity)) > 48 ? '#05070d' : '#e9edf7');
 
 export const pathDays = PATH_DAYS;

@@ -141,7 +141,7 @@
         <section class="selection" id="selection" hidden></section>
         <div class="section-head">
           <span class="label" id="feedTitle">Latest spots</span>
-          <span class="badge" id="feedBadge">sampled</span>
+          <span class="head-r"><button class="link" id="dxOnly" aria-pressed="false" title="Only paths over 3,000 km">DX only</button><span class="badge" id="feedBadge">sampled</span></span>
         </div>
         <ul class="feed" id="feed"></ul>
       </aside>
@@ -152,6 +152,7 @@
       <button id="btnNight" class="on" title="Day / night terminator"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
       <button id="btnPaths" title="Path explorer"><svg viewBox="0 0 24 24" width="18" height="18"><rect x="4" y="4" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><rect x="14" y="4" width="6" height="6" rx="1.5" fill="currentColor" opacity=".55"/><rect x="4" y="14" width="6" height="6" rx="1.5" fill="currentColor" opacity=".3"/><rect x="14" y="14" width="6" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
       <button id="btnUnits" class="txt"></button>
+      <button id="btnHelp" class="txt" title="What am I looking at?" aria-label="What am I looking at?">?</button>
       <button id="btnReset" title="Reset view"><svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></button>
     </div>
 
@@ -177,7 +178,25 @@
           <div class="seg three" id="pathDirSeg" role="group" aria-label="Direction"><span class="thumb"></span><button data-pdir="ab" class="on">A → B</button><button data-pdir="ba">B → A</button><button data-pdir="both">Both</button></div>
         </div>
         <div class="heat" id="heat" aria-live="polite"></div>
+        <div class="heat-pin" id="heatPin" aria-live="polite"></div>
         <div class="heat-foot" id="heatFoot"></div>
+      </div>
+    </div>
+    <div class="modal" id="helpModal" hidden>
+      <div class="modal-card glass help" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+        <div class="modal-head">
+          <div class="modal-title" id="helpTitle">What you are looking at</div>
+          <button class="x" id="helpClose" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+        </div>
+        <p>Each line on the globe is one <b>WSPR report</b>: a low-power beacon (the bright end) was decoded by a receiver (the other end) in a 2-minute cycle.</p>
+        <ul class="help-list">
+          <li><b>Colour</b> is the band. The table on the left lists them from low to high frequency.</li>
+          <li><b>Brighter</b> means a stronger signal. Click a line to pin its details.</li>
+          <li>The <b>shaded half</b> of the globe is night. Long HF paths often follow the day/night line.</li>
+          <li>The globe shows a <b>sample</b> of the spots. The totals and the band table are exact.</li>
+          <li>Data: WSPR.live, refreshed every 2 minutes. Times are UTC.</li>
+        </ul>
+        <button class="btn wide" id="helpOk">Got it</button>
       </div>
     </div>
     <div class="pickbar glass" id="pickBar" hidden><span id="pickText"></span><button class="link" id="pickCancel">Cancel</button></div>

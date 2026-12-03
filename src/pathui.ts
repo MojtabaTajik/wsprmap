@@ -1,14 +1,14 @@
 import { ApiError, fetchPath } from './api';
 import { bandInfo } from './bands';
-import { escapeHtml, fmtInt } from './format';
+import { escapeHtml, fmtCompact, fmtInt } from './format';
 import type { WsprGlobe } from './globe';
-import { boxFromLocator, buildGrid, cellColor, locatorPrefix, pathDays, PRESETS, type Metric, type PathDir, type Region } from './path';
+import { boxFromLocator, buildGrid, cellColor, cellInk, locatorPrefix, pathDays, PRESETS, type Metric, type PathDir, type Region } from './path';
 import type { PathRow } from './sql';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const COLS = 24;
-const LABEL_W = 44;
-const CELL_W = 28;
+const LABEL_W = 56;
+const CELL_W = 33;
 const ROW_H = 21;
 
 export function initPathExplorer(globe: WsprGlobe) {
@@ -62,32 +62,47 @@ export function initPathExplorer(globe: WsprGlobe) {
       $('heatFoot').textContent = '';
       return;
     }
-    const h = g.rows.length * ROW_H + 26;
+    const h = g.rows.length * ROW_H + 42;
     const nowH = new Date().getUTCHours();
-    let svg = `<svg viewBox="0 0 ${LABEL_W + COLS * CELL_W} ${h}" role="img" aria-label="Heatmap of ${metric === 'count' ? 'spot count' : 'median SNR'} by band and UTC hour">`;
+    let svg = `<svg viewBox="0 0 ${LABEL_W + COLS * CELL_W} ${h}" role="img" aria-label="Heatmap of ${metric === 'count' ? 'spot count' : 'median SNR'} by band and UTC hour. Select a cell for details.">`;
     g.rows.forEach((row, ri) => {
       const y = ri * ROW_H;
       const b = bandInfo(row.band);
-      svg += `<text x="${LABEL_W - 10}" y="${y + 14}" text-anchor="end" fill="${b.color}" class="band">${escapeHtml(b.label)}</text>`;
+      svg += `<text x="${LABEL_W - 10}" y="${y + 15}" text-anchor="end" class="band">${escapeHtml(b.label)}</text>`;
       row.cells.forEach((c, hr) => {
         const x = LABEL_W + hr * CELL_W;
         if (!c) {
           svg += `<rect x="${x + 1}" y="${y + 1}" width="${CELL_W - 2}" height="${ROW_H - 2}" rx="4" class="empty-cell"/>`;
           return;
         }
-        const tip = `${b.label} · ${String(hr).padStart(2, '0')}:00 UTC · ${fmtInt(c.n)} spots · median ${c.med.toFixed(0).replace('-', '−')} dB`;
-        svg += `<rect x="${x + 1}" y="${y + 1}" width="${CELL_W - 2}" height="${ROW_H - 2}" rx="4" fill="${cellColor(row.band, c.intensity)}"><title>${escapeHtml(tip)}</title></rect>`;
+        const tip = `${b.label} · ${String(hr).padStart(2, '0')}:00 UTC · ${fmtInt(c.n)} spot${c.n === 1 ? '' : 's'} from ${fmtInt(c.tx)} transmitter${c.tx === 1 ? '' : 's'} · median ${c.med.toFixed(0).replace('-', '−')} dB`;
+        const label = metric === 'count' ? fmtCompact(c.n) : c.med.toFixed(0).replace('-', '−');
+        svg += `<g class="cell" data-tip="${escapeHtml(tip)}" tabindex="0"><rect x="${x + 1}" y="${y + 1}" width="${CELL_W - 2}" height="${ROW_H - 2}" rx="4" fill="${cellColor(c.intensity)}"><title>${escapeHtml(tip)}</title></rect><text x="${x + CELL_W / 2}" y="${y + 15}" text-anchor="middle" class="cv" fill="${cellInk(c.intensity)}">${escapeHtml(label)}</text></g>`;
       });
     });
     const ay = g.rows.length * ROW_H + 14;
     for (let hr = 0; hr < COLS; hr += 3) svg += `<text x="${LABEL_W + hr * CELL_W + CELL_W / 2}" y="${ay}" text-anchor="middle" class="tick">${String(hr).padStart(2, '0')}</text>`;
-    svg += `<rect x="${LABEL_W + nowH * CELL_W}" y="0" width="${CELL_W}" height="${g.rows.length * ROW_H}" rx="5" class="now"/><text x="${LABEL_W + COLS * CELL_W}" y="${ay}" text-anchor="end" class="tick">UTC</text></svg>`;
+    const nx = LABEL_W + nowH * CELL_W + CELL_W / 2;
+    svg += `<rect x="${LABEL_W + nowH * CELL_W}" y="0" width="${CELL_W}" height="${g.rows.length * ROW_H}" rx="5" class="now"/><path d="M${nx - 4},${ay + 4} l4,-5 l4,5 Z" class="nowmark"/><text x="${nx}" y="${ay + 18}" text-anchor="middle" class="nowtxt">now</text><text x="${LABEL_W + COLS * CELL_W}" y="${ay}" text-anchor="end" class="tick">UTC</text></svg>`;
     heat.innerHTML = svg;
+    $('heatPin').textContent = '';
     $('heatFoot').textContent =
       metric === 'count'
-        ? `${fmtInt(g.total)} spots in ${pathDays} days. Brightness is log-scaled to the busiest cell. Outline marks the current UTC hour.`
-        : `Median SNR per band and hour. Brighter is stronger. Cells with fewer than 3 spots are left blank${dir === 'both' ? '; with both directions the two medians are averaged, weighted by spot count' : ''}.`;
+        ? `${fmtInt(g.total)} spots in ${pathDays} days. Brightness is log-scaled to the busiest cell. The outlined column is the current UTC hour. Blank means no spot was reported: either the path was closed or nobody was transmitting. Select a cell to see how many transmitters were heard.`
+        : `Median SNR in dB per band and hour. Brighter is stronger. The outlined column is the current UTC hour. Cells with fewer than 3 spots are left blank, which can mean a closed path or too few transmitters${dir === 'both' ? '; with both directions the two medians are averaged, weighted by spot count' : ''}.`;
   }
+
+  heat.addEventListener('click', (e) => {
+    const tip = (e.target as HTMLElement).closest<SVGGElement>('.cell')?.dataset.tip;
+    if (tip) $('heatPin').textContent = tip;
+  });
+  heat.addEventListener('keydown', (e) => {
+    const cell = (e.target as HTMLElement).closest<SVGGElement>('.cell');
+    if (cell && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      $('heatPin').textContent = cell.dataset.tip ?? '';
+    }
+  });
 
   async function load() {
     const k = key();
