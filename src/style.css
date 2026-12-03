@@ -82,7 +82,7 @@ kbd { font: 500 0.9286rem var(--mono); color: var(--faint); border: 1px solid va
 /* Panels */
 .dock { display: contents; }
 .dock-tabs { display: none; }
-.panel { position: fixed; z-index: 5; top: 72px; width: 24rem; max-height: calc(100vh - 96px); overflow: auto; border-radius: var(--radius); padding: 16px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.15) transparent; }
+.panel { position: fixed; z-index: 5; top: 72px; width: 24rem; max-height: calc(100vh - 124px); overflow: auto; border-radius: var(--radius); padding: 16px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.15) transparent; }
 .panel-left { left: 16px; display: flex; flex-direction: column; gap: 14px; }
 .panel-right { right: 16px; display: flex; flex-direction: column; gap: 12px; max-height: calc(100vh - 150px); }
 
@@ -238,8 +238,11 @@ kbd { font: 500 0.9286rem var(--mono); color: var(--faint); border: 1px solid va
 .controls button.on { color: var(--text); background: rgba(255, 255, 255, 0.12); }
 .hint { position: fixed; z-index: 4; bottom: 70px; left: 50%; transform: translateX(-50%); padding: 6px 14px; border-radius: 999px; background: rgba(10, 13, 24, 0.82); border: 1px solid var(--line); font-size: 0.9286rem; color: var(--faint); white-space: nowrap; pointer-events: none; transition: opacity 0.6s; }
 .hint.gone { opacity: 0; }
-.credit { position: fixed; z-index: 4; bottom: 22px; left: 20px; font-size: 0.9286rem; color: var(--faint); }
-.credit a { color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--line); }
+.credit { position: fixed; z-index: 4; bottom: 14px; left: 20px; max-width: calc(50vw - 150px); font-size: 0.9286rem; line-height: 1.5; color: var(--faint); }
+.credit a { color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--line); margin-left: 2px; }
+.credit a:hover, .credit a:focus-visible, .help-by a:hover { color: var(--text); }
+.help-by { margin: 14px 0 0; font-size: 0.9286rem; color: var(--faint); }
+.help-by a { color: var(--muted); }
 
 /* Path explorer */
 .modal { position: fixed; inset: 0; z-index: 38; display: grid; place-items: center; padding: 16px; background: rgba(3, 5, 10, 0.55); backdrop-filter: blur(6px); animation: fade 0.25s ease; }
