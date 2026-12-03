@@ -253,6 +253,8 @@ const intOr = (n: number, d: number) => (Number.isFinite(n) ? Math.round(n) : d)
 /** Row limits of the two queries. Rows come back newest first, so a cut-off drops the oldest data. */
 export const REGULAR_LIMIT = 20000;
 export const TELE_LIMIT = 30000;
+/** Telemetry is searched this far (Hz) either side of the regular message frequency. */
+const LANE_HZ = 40;
 
 export function regularSql(p: BalloonParams): string {
   return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc FROM wspr.rx WHERE time > now() - INTERVAL ${intOr(p.days, 1)} DAY AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}' ORDER BY time DESC LIMIT ${REGULAR_LIMIT}`;
@@ -298,14 +300,26 @@ export async function trackBalloon(p: BalloonParams, run: RunQuery): Promise<Bal
   const times: Set<number>[] = Array.from({ length: 5 }, () => new Set());
   for (const r of reg) times[Math.floor(r.t / 60 / 2) % 5].add(r.t);
   const startMinute = times.reduce((best, s, i) => (s.size > times[best].size ? i : best), 0) * 2;
-  // Spots outside that slot are left out of everything below (frequency, grid, matching).
-  const mine = reg.filter((r) => Math.floor(r.t / 60) % 10 === startMinute);
-  const f = median(mine.map((r) => r.freq));
+  const inSlot = reg.filter((r) => Math.floor(r.t / 60) % 10 === startMinute);
+  // One vote per transmit slot, not per spot: a home station on the same call and minute is heard by many receivers
+  // in few slots. Median of the per-slot medians.
+  const bySlot = new Map<number, number[]>();
+  for (const r of inSlot) (bySlot.get(r.t) ?? bySlot.set(r.t, []).get(r.t)!).push(r.freq);
+  const f = median([...bySlot.values()].map(median));
+  // Spots far from that frequency belong to something else (the home station): out of the slots, the grid and the matching.
+  const mineAll = inSlot.filter((r) => Math.abs(r.freq - f) <= LANE_HZ);
 
-  const teleRows = (await run(teleSql(p, startMinute, f - 40, f + 40))).data;
-  const tele = teleRows
+  const teleRows = (await run(teleSql(p, startMinute, f - LANE_HZ, f + LANE_HZ))).data;
+  const teleAll = teleRows
     .map((r) => ({ t: Number(r[0]), rx: String(r[1]), freq: Number(r[2]), call: String(r[3]), grid4: String(r[4]), power: Number(r[5]) }))
     .reverse();
+  // When a query hit its row limit it only reaches back to some time. Look at the span both cover, or older
+  // slots would show up as "without telemetry" (or telemetry without a regular message) just because of the cut.
+  const regCut = regRows.length >= REGULAR_LIMIT ? reg[0].t + 1 : -Infinity; // the oldest slot of a cut-off list may be incomplete
+  const teleCut = teleRows.length >= TELE_LIMIT && teleAll.length ? teleAll[0].t - 120 + 1 : -Infinity;
+  const from = Math.max(regCut, teleCut);
+  const mine = mineAll.filter((r) => r.t >= from);
+  const tele = teleAll.filter((x) => x.t - 120 >= from);
   const slots = new Set(mine.map((r) => r.t));
   const r = buildFixes(mine, tele);
   const fixes = cleanFixes(r.fixes);

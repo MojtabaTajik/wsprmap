@@ -508,7 +508,7 @@ function applyBalloon(r: BalloonResult, mode: 'stagger' | 'new') {
     <div><div class="label">Battery</div><div class="mini">${last.volts.toFixed(2)}<small>V</small></div><div class="sub">${last.gpsValid ? 'GPS lock' : 'no GPS lock'}</div></div>`;
   drawAltitude(r);
   const low = r.fixes.length < 3 ? '<b>Low confidence.</b> Only a few fixes matched, and a callsign that is not a balloon can match another flight by chance. ' : '';
-  $('balNote').innerHTML = `${low}${fmtInt(r.fixes.length)} fixes from ${fmtInt(r.regularSlots)} transmit slots (${fmtInt(r.partialSlots)} without telemetry). Height on the globe is exaggerated.${trunc}`;
+  $('balNote').innerHTML = `${low}${fmtInt(r.fixes.length)} fixes from ${fmtInt(r.regularSlots)} transmit slots (${fmtInt(r.partialSlots)} without telemetry). Height on the globe is exaggerated. <span title="Slots where a telemetry message was decoded, or was heard without its regular message">Telemetry frames: ${fmtInt(r.fixes.length + r.telemetryOnlySlots)}.</span>${trunc}`;
   renderFeed();
 }
 

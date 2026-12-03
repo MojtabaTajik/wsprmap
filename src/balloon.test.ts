@@ -262,4 +262,36 @@ describe('queries', () => {
     expect(res.telemetryCalls).toEqual([mine.call]);
     expect(res.telemetryOnlySlots).toBe(0); // the other balloon's lone telemetry slot is not ours
   });
+  it('takes the frequency from one vote per slot, so a home station in the same minute does not win', async () => {
+    const T0 = 1_800_000_000 - (1_800_000_000 % 600) + 240; // minute 4
+    const m = encodeBasic({ grid56: 'KM', altitudeM: 9000, tempC: -30, volts: 3.8, speedKn: 10, gpsValid: true }, '12');
+    const balloon = Array.from({ length: 6 }, (_, i) => [T0 + 600 * i, 'DL1AAA', 14097062, 'JN58']);
+    // Same call, same minute of the cycle, other cycles: 2 slots heard by 50 receivers at another frequency.
+    const home = Array.from({ length: 100 }, (_, i) => [T0 + 600 * (7 + (i % 2)), `RX${i}`, 14097500, 'IO91']);
+    const sqls: string[] = [];
+    const res = await trackBalloon(p, async (sql) => {
+      sqls.push(sql);
+      if (sql.includes("tx_sign = 'TZ6BDQ'")) return { data: [...home, ...balloon].reverse() };
+      return { data: [[T0 + 120, 'DL1AAA', 14097062, m.call, m.grid4, m.powerDbm]] };
+    });
+    expect(res.freqHz).toBe(14097062);
+    expect(sqls[1]).toContain('BETWEEN 14097022 AND 14097102');
+    expect(res.fixes).toHaveLength(1);
+    expect(res.regularSlots).toBe(6); // the home station's slots are not ours
+    expect(res.partialSlots).toBe(5);
+  });
+  it('when both queries are cut off, only the span both cover is counted', async () => {
+    const T0 = 1_800_000_000 - (1_800_000_000 % 600) + 240;
+    const m = encodeBasic({ grid56: 'KM', altitudeM: 9000, tempC: -30, volts: 3.8, speedKn: 10, gpsValid: true }, '12');
+    // Regular: 20000 slots, newest first. Telemetry: 3 receivers for each of only the newest 10000 slots (30000 rows).
+    const reg = Array.from({ length: 20000 }, (_, k) => [T0 + 600 * (19999 - k), 'DL1AAA', 14097062, 'JN58']);
+    const tele: unknown[][] = [];
+    for (let i = 19999; i >= 10000; i--) for (const rx of ['A', 'B', 'C']) tele.push([T0 + 600 * i + 120, rx === 'A' ? 'DL1AAA' : rx, 14097062, m.call, m.grid4, m.powerDbm]);
+    const res = await trackBalloon(p, async (sql) => (sql.includes("tx_sign = 'TZ6BDQ'") ? { data: reg } : { data: tele }));
+    expect(res.truncated).toBe(true);
+    // Without clipping: 20000 regular slots, about 10000 "without telemetry". With it: only slots newer than the oldest telemetry slot.
+    expect(res.regularSlots).toBe(9999);
+    expect(res.partialSlots).toBeLessThan(10);
+    expect(res.telemetryOnlySlots).toBe(0);
+  });
 });
