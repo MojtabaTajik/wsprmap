@@ -4,16 +4,23 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { query } from '../src/upstream';
 import { createApp } from './app';
-import { serveStatic } from './static';
+import { clientIp } from './ip';
+import { csp, SECURITY_HEADERS, serveStatic } from './static';
 
 // Environment:
 //   PORT          listen port (default 8787)
 //   CORS_ORIGIN   Access-Control-Allow-Origin value (default *)
-//   TRUST_PROXY   set to 1 when behind a reverse proxy that sets X-Forwarded-For
+//   CORS_ORIGIN   in production set this to the site origin (https://example.com), not *
+//   TRUST_PROXY   set to 1 when behind a reverse proxy that appends to X-Forwarded-For
+//   TRUST_PROXY_HOPS  how many proxies append to it (default 1). The client IP is the entry that many places
+//                 from the RIGHT, because everything further left is client-controlled.
+//   CSP_REPORT_ONLY  set to 1 to send the policy as Content-Security-Policy-Report-Only
+//   CSP_CONNECT   extra connect-src origins, comma separated (the proxy origin if it is not this server)
 //   RATE_LIMIT    requests per minute per IP (default 120)
 //   STATIC_DIR    built client to serve (default ../dist)
 const port = Number(process.env.PORT ?? 8787);
-const trustProxy = process.env.TRUST_PROXY === '1';
+const hops = process.env.TRUST_PROXY === '1' ? Math.max(1, Number(process.env.TRUST_PROXY_HOPS ?? 1) || 1) : 0;
+const cspHeader = { [process.env.CSP_REPORT_ONLY === '1' ? 'content-security-policy-report-only' : 'content-security-policy']: csp((process.env.CSP_CONNECT ?? '').split(',').map((x) => x.trim()).filter(Boolean)) };
 const staticDir = process.env.STATIC_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 
 const app = createApp({
@@ -23,26 +30,31 @@ const app = createApp({
   corsOrigin: process.env.CORS_ORIGIN,
 });
 
-createServer(async (req, res) => {
+const server = createServer(async (req, res) => {
+  const abort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) abort.abort(); // the client left: stop work nobody waits for
+  });
   try {
-    const origin = `http://${req.headers.host ?? 'localhost'}`;
-    const url = new URL(req.url ?? '/', origin);
-    let ip = req.socket.remoteAddress ?? 'unknown';
-    if (trustProxy) {
-      const fwd = req.headers['x-forwarded-for'];
-      const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim();
-      if (first) ip = first;
-    }
-    const request = new Request(url, { method: req.method, headers: req.headers as Record<string, string> });
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const fwd = req.headers['x-forwarded-for'];
+    const ip = clientIp(req.socket.remoteAddress ?? 'unknown', Array.isArray(fwd) ? fwd.join(',') : fwd, hops);
+    const request = new Request(url, { method: req.method, headers: req.headers as Record<string, string>, signal: abort.signal });
     let response: Response | null;
     if (url.pathname.startsWith('/api/')) response = await app.handle(request, ip);
-    else if (existsSync(staticDir) && (req.method === 'GET' || req.method === 'HEAD')) response = await serveStatic(staticDir, url.pathname);
-    else response = new Response('Skywave API server. Build the client (npm run build) to serve the UI from here.', { status: 404 });
-    response ??= new Response('Not found', { status: 404 });
+    else if (existsSync(staticDir) && (req.method === 'GET' || req.method === 'HEAD')) response = await serveStatic(staticDir, url.pathname, cspHeader);
+    else response = new Response('Skywave API server. Build the client (npm run build) to serve the UI from here.', { status: 404, headers: SECURITY_HEADERS });
+    response ??= new Response('Not found', { status: 404, headers: SECURITY_HEADERS });
     res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(Buffer.from(await response.arrayBuffer()));
+    res.end(req.method === 'HEAD' ? undefined : Buffer.from(await response.arrayBuffer()));
   } catch (err) {
     console.error(err);
-    res.writeHead(500).end('Internal error');
+    if (!res.headersSent) res.writeHead(500, SECURITY_HEADERS);
+    res.end('Internal error');
   }
-}).listen(port, () => console.log(`Skywave server on http://localhost:${port}`));
+});
+// Slow-header and slow-body connections must not pile up.
+server.headersTimeout = 15000;
+server.requestTimeout = 15000;
+setInterval(() => app.sweep(), 30000).unref();
+server.listen(port, () => console.log(`Skywave server on http://localhost:${port}`));

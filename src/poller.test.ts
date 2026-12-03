@@ -69,8 +69,8 @@ describe('Poller', () => {
     await answerAll();
     expect(hooks.success).toHaveBeenCalledTimes(1);
     expect(hooks.success.mock.calls[0][1]).toBe('stagger');
-    expect(poller.nextAt).toBe(Date.parse('2026-12-03T20:02:30Z'));
-    await vi.advanceTimersByTimeAsync(150_000);
+    expect(poller.nextAt).toBe(Date.parse('2026-12-03T20:02:45Z'));
+    await vi.advanceTimersByTimeAsync(165_000);
     await answerAll();
     expect(hooks.success).toHaveBeenCalledTimes(2);
     expect(hooks.success.mock.calls[1][1]).toBe('new');
@@ -100,7 +100,7 @@ describe('Poller', () => {
     const { hooks, poller } = setup();
     poller.start();
     await answerAll();
-    await vi.advanceTimersByTimeAsync(150_000);
+    await vi.advanceTimersByTimeAsync(165_000);
     calls.at(-2)!.respond(json({}, 429));
     await vi.advanceTimersByTimeAsync(0);
     expect(hooks.failure.mock.calls[0][1]).toBe(false); // data on screen: toast, not overlay
@@ -162,7 +162,7 @@ describe('Poller', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     poller.setHidden(false);
     expect(calls.length).toBe(n);
-    await vi.advanceTimersByTimeAsync(150_000);
+    await vi.advanceTimersByTimeAsync(165_000);
     expect(calls.length).toBe(n + 2);
   });
 

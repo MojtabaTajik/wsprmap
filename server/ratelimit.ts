@@ -1,11 +1,13 @@
-/** Fixed-window per-key rate limiter. */
-export function createRateLimiter(max: number, windowMs: number, now: () => number = Date.now) {
+/** Fixed-window per-key rate limiter. Memory is bounded: a timer calls sweep(), and the map has a hard size cap. */
+export function createRateLimiter(max: number, windowMs: number, now: () => number = Date.now, maxKeys = 50000) {
   const hits = new Map<string, { start: number; n: number }>();
-  return (key: string): { ok: true } | { ok: false; retryAfterSec: number } => {
+  const check = (key: string): { ok: true } | { ok: false; retryAfterSec: number } => {
     const t = now();
-    if (hits.size > 10000) for (const [k, v] of hits) if (t - v.start >= windowMs) hits.delete(k);
     let h = hits.get(key);
     if (!h || t - h.start >= windowMs) {
+      hits.delete(key);
+      // Map keeps insertion order, so the first key is the oldest window.
+      while (hits.size >= maxKeys) hits.delete(hits.keys().next().value as string);
       h = { start: t, n: 0 };
       hits.set(key, h);
     }
@@ -13,4 +15,11 @@ export function createRateLimiter(max: number, windowMs: number, now: () => numb
     if (h.n > max) return { ok: false, retryAfterSec: Math.max(1, Math.ceil((h.start + windowMs - t) / 1000)) };
     return { ok: true };
   };
+  return Object.assign(check, {
+    sweep() {
+      const t = now();
+      for (const [k, v] of hits) if (t - v.start >= windowMs) hits.delete(k);
+    },
+    count: () => hits.size,
+  });
 }

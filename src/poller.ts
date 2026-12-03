@@ -14,7 +14,9 @@ export const loadGlobal: Loader<GlobalData> = async (win, signal) => {
 };
 
 const CYCLE_MS = 120000;
-const POLL_OFFSET_MS = 30000; // spots land a little after their 2-minute slot ends
+// Spots land a little after their 2-minute slot ends. The server cache expires its entries 15 s earlier
+// (OFFSET_MS in server/cache.ts), so a browser clock that runs up to 15 s ahead still gets the new cycle.
+const POLL_OFFSET_MS = 45000;
 const RETRY_BASE_MS = 15000;
 const RETRY_MAX_MS = 120000;
 
@@ -113,7 +115,7 @@ export class Poller<T = GlobalData> {
     if (!this.live || this.hidden) return;
     const period = CYCLE_MS * this.win.cycles;
     let at = Math.ceil((Date.now() - POLL_OFFSET_MS) / period) * period + POLL_OFFSET_MS;
-    if (at - Date.now() < 45000) at += period;
+    if (at - Date.now() < 60000) at += period;
     this.nextAt = at;
     this.timer = setTimeout(() => void this.refresh(), at - Date.now());
   }
