@@ -1,3 +1,4 @@
+import { resolveApiMode } from './apimode';
 import { describe, expect, it } from 'vitest';
 import { arcPoints, subsolarPoint, toCartesian } from './geo';
 import { ago, distParts, fmtDist, fmtSpeed, getUnit, ringLabel, setUnit, utcZ } from './format';
@@ -191,5 +192,16 @@ describe('share links', () => {
     expect(decodeShare('#w=99h&b=14,9999,abc,7,7&c=%27%3BDROP', wins, bands)).toEqual({ win: null, solo: [14, 7], call: null });
     expect(decodeShare('#c=zz', wins, bands).call).toBeNull();
     expect(decodeShare('', wins, bands)).toEqual({ win: null, solo: [], call: null });
+  });
+});
+
+describe('resolveApiMode', () => {
+  it('uses the same-origin proxy in production and direct queries in dev, unless told otherwise', () => {
+    expect(resolveApiMode(undefined, true)).toEqual({ base: '', proxy: true });
+    expect(resolveApiMode(undefined, false)).toEqual({ base: '', proxy: false });
+    expect(resolveApiMode('', true)).toEqual({ base: '', proxy: true });
+    expect(resolveApiMode('', false)).toEqual({ base: '', proxy: true });
+    expect(resolveApiMode('http://localhost:8787/', false)).toEqual({ base: 'http://localhost:8787', proxy: true });
+    expect(resolveApiMode('direct', true)).toEqual({ base: '', proxy: false });
   });
 });

@@ -40,6 +40,8 @@ export interface AppOptions {
   upstreamPerMinute?: number;
   /** Upstream calls per minute reserved for the shared feeds: stats, spots, activity (default 12). */
   feedPerMinute?: number;
+  /** Diagnostic: /api/health also returns the client key derived for the caller. Leave off in normal operation. */
+  debugClientIp?: boolean;
   /** Cache misses per minute one client may cause (default 7). */
   missesPerMinute?: number;
   now?: () => number;
@@ -271,7 +273,12 @@ export function createApp(opts: AppOptions) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'access-control-allow-methods': 'GET', 'access-control-max-age': '86400' } });
     if (req.method !== 'GET') return json({ error: 'Method not allowed' }, 405, cors);
-    if (url.pathname === '/api/health') return json({ ok: true }, 200, cors);
+    if (url.pathname === '/api/health') {
+      if (!opts.debugClientIp) return json({ ok: true }, 200, cors);
+      // Only what the caller itself sent and the key we derived from it, so confirming the setup leaks nothing.
+      const h = req.headers;
+      return json({ ok: true, client: { key: limitKey(ip), ip, 'x-real-ip': h.get('x-real-ip'), 'x-forwarded-for': h.get('x-forwarded-for') } }, 200, { ...cors, 'cache-control': 'no-store' });
+    }
 
     const route = routes[url.pathname];
     if (!route) return json({ error: 'Not found' }, 404, cors);

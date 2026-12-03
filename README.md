@@ -20,7 +20,7 @@ npm run build    # type-check + production build into dist/
 npm run dev:full # optional: also start the cache proxy on :8787 and use it
 ```
 
-Node 20 or newer.
+Node 22 or newer.
 
 ## Architecture
 
@@ -66,31 +66,89 @@ Protection of the proxy and of WSPR.live:
   `Content-Security-Policy` (scripts from self only; connections to self, `db1.wspr.live` and `services.swpc.noaa.gov`; no framing).
   It was checked in Chrome with no violations, in report-only mode first and then enforced. Set `CSP_REPORT_ONLY=1` to trial a change,
   and `CSP_CONNECT` to add the proxy origin if the client was built with a `VITE_API_BASE` on another origin.
-- `/api/health` returns only `{"ok":true}`. Header and request timeouts are 15 s.
+- `/api/health` returns only `{"ok":true}` (unless `DEBUG_CLIENT_IP=1`). Header and request timeouts are 15 s.
 
 ```sh
 npm run dev:full          # API on :8787 plus Vite on :5173 using it (VITE_API_BASE=http://localhost:8787)
 npm run dev               # no server: the browser queries WSPR.live directly
 ```
 
-Deploy as a single process: build the client with the proxy base URL, then start the server, which also serves `dist/`.
+Deploy as a single process: build the client and the server, then start the server, which also serves `dist/`.
+A production build talks to the proxy on the same origin by default, so no build variable is needed.
+`npm run dev` still queries WSPR.live directly with no setup.
 
 ```sh
-VITE_API_BASE=https://wsprmap.com npm run build   # the URL the proxy is served from (an empty value means direct mode)
-npm start                      # PORT=8787 by default
+npm run build && npm run build:server
+node dist-server/index.js      # PORT=8787 by default
 ```
 
 | Variable | Where | Meaning |
 | --- | --- | --- |
-| `VITE_API_BASE` | build time | Proxy base URL. Unset: direct WSPR.live. Empty string does the same, so for same-origin use set it to the site URL. |
+| `VITE_API_BASE` | build time | Unset: a production build uses the same-origin proxy and `npm run dev` queries WSPR.live directly. A URL: that proxy. Empty string: same-origin proxy, also in dev. `direct`: query WSPR.live from the browser, also in a production build (for static hosting). |
 | `PORT` | server | Listen port (default 8787) |
 | `CORS_ORIGIN` | server | `Access-Control-Allow-Origin` value (default `*`). In production set it to the site origin, for example `CORS_ORIGIN=https://wsprmap.com`. |
 | `TRUST_PROXY` | server | `1` to read the client IP from `X-Forwarded-For` (behind nginx, Caddy, etc.) |
+| `CLIENT_IP_HEADER` | server | Header the edge proxy sets to the client IP, for example `x-real-ip` on Railway. Takes precedence over `TRUST_PROXY`. Use it only when the proxy overwrites that header. A missing or invalid value falls back to the socket address. |
+| `DEBUG_CLIENT_IP` | server | `1` makes `/api/health` also return the client key derived for the caller and the `x-real-ip` / `x-forwarded-for` values it sent. Off by default; turn it off after checking. |
 | `TRUST_PROXY_HOPS` | server | Proxies that append to `X-Forwarded-For` (default 1). The client IP is that many entries from the right. |
 | `CSP_REPORT_ONLY` | server | `1` sends the CSP as `Content-Security-Policy-Report-Only` |
 | `CSP_CONNECT` | server | Extra `connect-src` origins, comma separated |
 | `RATE_LIMIT` | server | Requests per minute per IP (default 120) |
 | `STATIC_DIR` | server | Built client to serve (default `dist/`) |
+
+## Deploy on Railway
+
+The repo has a `railway.json`. Railway builds with Railpack (`npm ci --include=dev && npm run build && npm run build:server`),
+starts `node dist-server/index.js` and checks `/api/health`. The Node version comes from `engines.node` (22 or newer) and `.nvmrc`.
+`railway.json` ("config as code") is marked deprecated by Railway but is supported for existing services until 2027-01-01.
+
+**Keep one replica.** The cache, the rate limits and the upstream budgets live in the memory of one process.
+Two replicas would each allow the full budget and cache separately. Do not add replicas or multi-region copies.
+
+1. In Railway, **New Project > Deploy from GitHub repo**, and pick `MojtabaTajik/wsprmap`. Railway reads `railway.json`.
+2. Under **Variables**, set:
+
+   | Variable | Value |
+   | --- | --- |
+   | `CORS_ORIGIN` | `https://wsprmap.com` |
+   | `CLIENT_IP_HEADER` | `x-real-ip` |
+   | `DEBUG_CLIENT_IP` | `1` (only for the first check, then delete it) |
+
+   Do not set `TRUST_PROXY` together with `CLIENT_IP_HEADER`. `CSP_CONNECT` is not needed, because the client and the API share an origin.
+   `PORT` is set by Railway. Optional: `RAILPACK_NODE_VERSION=22` to pin the Node version.
+3. **Settings > Networking > Public Networking > + Custom Domain**: add `wsprmap.com`, then add `www.wsprmap.com` separately
+   (Railway treats `www` as its own domain). For each, Railway shows a CNAME target (an `*.up.railway.app` host) and a TXT
+   verification record. Create **both** records at your DNS provider exactly as shown; the domain does not verify with only the CNAME.
+4. DNS at the registrar:
+   - `www`: a CNAME to the host Railway shows, plus the TXT record.
+   - Apex `wsprmap.com`: a CNAME is not allowed at the apex by plain DNS. Use a record type your provider offers for it: CNAME flattening
+     (Cloudflare), ALIAS or ANAME (DNSimple, bunny.net and others). Providers without that (Route 53, Azure DNS, GoDaddy and others) cannot do it;
+     move the nameservers to Cloudflare and add the CNAME there. If you proxy through Cloudflare, use SSL/TLS mode **Full** (not Full strict),
+     and note that behind a CDN `x-real-ip` can show the CDN's address instead of the visitor's (see below).
+   - Certificates are issued by Railway (Let's Encrypt) once DNS verifies, usually within an hour. DNS changes can take up to 72 hours.
+5. Verify (replace the host with the Railway URL until the domain works):
+
+   ```sh
+   curl -s https://wsprmap.com/api/health                      # {"ok":true,"client":{...}} while DEBUG_CLIENT_IP=1
+   curl -sI https://wsprmap.com/ | grep -i content-security    # the CSP header
+   curl -sI "https://wsprmap.com/api/stats?window=1h" | grep -i x-cache   # MISS
+   curl -sI "https://wsprmap.com/api/stats?window=1h" | grep -i x-cache   # HIT on the repeat
+   ```
+
+   In the health answer, `client.ip` must be your own public address (check it against what a "what is my IP" page says) and
+   `client.key` the same address (IPv6 shows as a /64). If it shows a Railway or CDN address, or `x-real-ip` is null, do not use
+   `CLIENT_IP_HEADER=x-real-ip`: see the next section.
+6. **Turn the diagnostic off:** delete `DEBUG_CLIENT_IP` in Railway and redeploy; `/api/health` goes back to `{"ok":true}`.
+
+### Which header gives the client IP on Railway
+
+Railway's [specs and limits page](https://docs.railway.com/networking/public-networking/specs-and-limits) lists `X-Real-IP` as the header
+"for identifying client's remote IP". It does not document `X-Forwarded-For`. Railway staff answers in the
+[support forum](https://station.railway.com/questions/which-header-should-i-rely-on-for-real-c-d78a6f96) disagree on whether the edge strips or appends to
+`X-Forwarded-For` and say the hop count is not fixed, so the `TRUST_PROXY_HOPS` approach (a fixed number of entries from the right) is not safe there.
+Several answers say the edge replaces a client-sent `X-Real-IP`, and one community test confirmed it. That is why the setup uses `CLIENT_IP_HEADER=x-real-ip`.
+This is not a written guarantee, which is why the first deploy checks it with `DEBUG_CLIENT_IP`: send your own `X-Real-IP: 1.2.3.4` to the
+Railway URL and confirm `client.ip` is still your real address.
 
 ## Features
 

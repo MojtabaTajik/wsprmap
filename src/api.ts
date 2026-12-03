@@ -1,6 +1,7 @@
-// Client data layer. With VITE_API_BASE set it talks to the cache proxy in /server;
-// otherwise it queries WSPR.live directly from the browser.
+// Client data layer. It talks to the cache proxy in /server (same origin in a production build) or queries
+// WSPR.live directly from the browser (npm run dev). See apimode.ts.
 import { query, ApiError } from './upstream';
+import { resolveApiMode } from './apimode';
 import { trackBalloon, type BalloonParams, type BalloonResult } from './balloon';
 import { KNOWN_BANDS } from './bands';
 import { SPOT_BUDGET } from './config';
@@ -32,8 +33,9 @@ export { ApiError } from './upstream';
 export { sanitizeCall, WINDOWS } from './sql';
 export type { Spot, TimeWindow, WindowStats, BandStat } from './sql';
 
-const BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/+$/, '') || '';
-export const usingProxy = BASE !== '';
+const mode = resolveApiMode(import.meta.env.VITE_API_BASE as string | undefined, import.meta.env.PROD);
+const BASE = mode.base;
+export const usingProxy = mode.proxy;
 
 /** GET a JSON endpoint on the proxy. */
 export async function proxyGet<T>(path: string, params: Record<string, string>, signal?: AbortSignal): Promise<T> {

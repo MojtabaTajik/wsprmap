@@ -14,6 +14,17 @@ export function clientIp(remote: string, xff: string | undefined, hops: number):
   return remote;
 }
 
+/**
+ * Client IP from a single-address header that the edge proxy sets itself (Railway: X-Real-IP, which its docs describe as
+ * the client's remote IP and which its edge replaces). A value with several entries is read from the right, like XFF.
+ * A missing or non-IP value falls back to the socket address, which behind a proxy is the proxy: clients then share one
+ * bucket, which is safe but coarse.
+ */
+export function clientIpFromHeader(remote: string, value: string | undefined): string {
+  const pick = value?.split(',').pop()?.trim();
+  return pick && isIP(pick) ? pick : remote;
+}
+
 /** Rate-limit key: IPv4 as is, IPv6 reduced to its /64 (one subscriber can hold billions of addresses). */
 export function limitKey(ip: string): string {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);

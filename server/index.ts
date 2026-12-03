@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { query } from '../src/upstream';
 import { createApp } from './app';
-import { clientIp } from './ip';
+import { clientIp, clientIpFromHeader } from './ip';
 import { csp, SECURITY_HEADERS, serveStatic } from './static';
 
 // Environment:
@@ -14,11 +14,15 @@ import { csp, SECURITY_HEADERS, serveStatic } from './static';
 //   TRUST_PROXY   set to 1 when behind a reverse proxy that appends to X-Forwarded-For
 //   TRUST_PROXY_HOPS  how many proxies append to it (default 1). The client IP is the entry that many places
 //                 from the RIGHT, because everything further left is client-controlled.
+//   CLIENT_IP_HEADER  name of a header the edge proxy sets to the client IP (Railway: x-real-ip). Takes precedence
+//                 over TRUST_PROXY. Use it only when the proxy overwrites that header.
+//   DEBUG_CLIENT_IP  1 makes /api/health also return the client key this server derived for the caller. Off by default.
 //   CSP_REPORT_ONLY  set to 1 to send the policy as Content-Security-Policy-Report-Only
 //   CSP_CONNECT   extra connect-src origins, comma separated (the proxy origin if it is not this server)
 //   RATE_LIMIT    requests per minute per IP (default 120)
 //   STATIC_DIR    built client to serve (default ../dist)
 const port = Number(process.env.PORT ?? 8787);
+const ipHeader = process.env.CLIENT_IP_HEADER?.trim().toLowerCase() || '';
 const hops = process.env.TRUST_PROXY === '1' ? Math.max(1, Number(process.env.TRUST_PROXY_HOPS ?? 1) || 1) : 0;
 const cspHeader = { [process.env.CSP_REPORT_ONLY === '1' ? 'content-security-policy-report-only' : 'content-security-policy']: csp((process.env.CSP_CONNECT ?? '').split(',').map((x) => x.trim()).filter(Boolean)) };
 const staticDir = process.env.STATIC_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
@@ -28,6 +32,7 @@ const app = createApp({
   upstream: (sql, signal) => query(sql, signal, { retries: [], timeoutMs: 25000 }),
   rateLimit: { max: Number(process.env.RATE_LIMIT ?? 120), windowMs: 60000 },
   corsOrigin: process.env.CORS_ORIGIN,
+  debugClientIp: process.env.DEBUG_CLIENT_IP === '1',
 });
 
 const server = createServer(async (req, res) => {
@@ -38,7 +43,9 @@ const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const fwd = req.headers['x-forwarded-for'];
-    const ip = clientIp(req.socket.remoteAddress ?? 'unknown', Array.isArray(fwd) ? fwd.join(',') : fwd, hops);
+    const remote = req.socket.remoteAddress ?? 'unknown';
+    const one = (h: string | string[] | undefined) => (Array.isArray(h) ? h.join(',') : h);
+    const ip = ipHeader ? clientIpFromHeader(remote, one(req.headers[ipHeader])) : clientIp(remote, one(fwd), hops);
     const request = new Request(url, { method: req.method, headers: req.headers as Record<string, string>, signal: abort.signal });
     let response: Response | null;
     if (url.pathname.startsWith('/api/')) response = await app.handle(request, ip);

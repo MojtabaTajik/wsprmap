@@ -3,7 +3,7 @@ import { createApp, type Upstream } from './app';
 import { createBucket } from './bucket';
 import { Cache, cycleExpiry } from './cache';
 import { Overloaded } from './errors';
-import { clientIp, limitKey } from './ip';
+import { clientIp, clientIpFromHeader, limitKey } from './ip';
 import { createRateLimiter } from './ratelimit';
 import { createSemaphore } from './semaphore';
 import { csp, serveStatic } from './static';
@@ -40,6 +40,32 @@ describe('client IP', () => {
     expect((await get(app, '/api/stats?window=15m', '2001:db8::1')).status).toBe(200);
     expect((await get(app, '/api/stats?window=15m', '2001:db8::2')).status).toBe(200);
     expect((await get(app, '/api/stats?window=15m', '2001:db8::3')).status).toBe(429);
+  });
+});
+
+describe('client IP from an edge header', () => {
+  it('uses the header value, the rightmost entry of several, and falls back to the socket address', () => {
+    expect(clientIpFromHeader('10.0.0.1', '203.0.113.9')).toBe('203.0.113.9');
+    expect(clientIpFromHeader('10.0.0.1', '6.6.6.6, 203.0.113.9')).toBe('203.0.113.9');
+    expect(clientIpFromHeader('10.0.0.1', '2001:db8::1')).toBe('2001:db8::1');
+    expect(clientIpFromHeader('10.0.0.1', undefined)).toBe('10.0.0.1');
+    expect(clientIpFromHeader('10.0.0.1', 'not-an-ip')).toBe('10.0.0.1');
+    expect(clientIpFromHeader('10.0.0.1', '')).toBe('10.0.0.1');
+  });
+});
+
+describe('client IP diagnostic', () => {
+  const req = (app: ReturnType<typeof createApp>, ip: string) =>
+    app.handle(new Request('http://x/api/health', { headers: { 'x-real-ip': '203.0.113.9', 'x-forwarded-for': '1.1.1.1, 203.0.113.9' } }), ip);
+  it('is off by default: /api/health says only ok', async () => {
+    const app = createApp({ upstream: async () => rows });
+    expect(await (await req(app, '203.0.113.9')).json()).toEqual({ ok: true });
+  });
+  it('when on, returns the derived key and the caller own header values, uncached', async () => {
+    const app = createApp({ upstream: async () => rows, debugClientIp: true });
+    const r = await req(app, '2001:db8:1:2::9');
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    expect(await r.json()).toEqual({ ok: true, client: { key: '2001:db8:1:2::/64', ip: '2001:db8:1:2::9', 'x-real-ip': '203.0.113.9', 'x-forwarded-for': '1.1.1.1, 203.0.113.9' } });
   });
 });
 

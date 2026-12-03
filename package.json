@@ -5,7 +5,10 @@
   "license": "MIT",
   "author": "Moji Tajik (https://github.com/MojtabaTajik)",
   "homepage": "https://wsprmap.com",
-  "repository": { "type": "git", "url": "git+https://github.com/MojtabaTajik/wsprmap.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MojtabaTajik/wsprmap.git"
+  },
   "description": "WSPR Map: live worldwide WSPR propagation on a 3D globe (wsprmap.com)",
   "type": "module",
   "scripts": {
@@ -38,5 +41,8 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22"
   }
 }
