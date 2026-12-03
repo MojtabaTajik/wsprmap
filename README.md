@@ -88,7 +88,7 @@ Implemented from the QRP Labs U4B and Traquito "Basic Telemetry" documents (`src
 - Position is the centre of a 6-character grid square (about 6.5 by 4.6 km at mid-latitudes), shown as a point.
 - Matching uses the receiver and a 12 Hz frequency tolerance between the two messages. A callsign that is not a balloon can match
   another flight by chance; the track keeps only the dominant channel id and drops jumps faster than 700 km/h, and a card with
-  fewer than 3 fixes is marked low confidence. Voltage index 0 to 19 is read as 4.00 to 4.95 V and 20 to 39 as 3.00 to 3.95 V (the table in the Traquito page lists a 2.0 V base, which I could not reconcile; the published example fits this reading).
+  fewer than 3 fixes is marked low confidence. Voltage index 0 to 19 is read as 4.00 to 4.95 V and 20 to 39 as 3.00 to 3.95 V (the table in the Traquito page lists a 2.0 V base, which I could not reconcile; the published example, 3.35 V, does not exercise the wrapped half, so that half is unverified).
 
 ## How it stays light on the server and the browser
 
