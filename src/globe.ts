@@ -132,7 +132,7 @@ export class WsprGlobe {
   private stations = new Map<string, Station>();
   private mids: THREE.Vector3[] = [];
   private births = new Map<number, number>();
-  private hidden = new Set<number>();
+  private isShown: (band: number) => boolean = () => true;
   private selected: string | null = null;
   private rotateWanted = true;
   private resumeTimer = 0;
@@ -291,6 +291,11 @@ export class WsprGlobe {
     this.births = next;
     this.spots = spots;
     this.rebuild();
+    // Arc indices changed: drop the old highlight and re-pick under the cursor.
+    this.arcMat.uniforms.uHover.value = -1;
+    this.lastHover = null;
+    this.hooks.onHover(null, 0, 0);
+    if (this.pointer.inside) this.queuePick();
   }
 
   private rebuild() {
@@ -414,8 +419,8 @@ export class WsprGlobe {
 
   // ---- Filtering / selection ----
 
-  setHiddenBands(hidden: Set<number>) {
-    this.hidden = hidden;
+  setBandFilter(isShown: (band: number) => boolean) {
+    this.isShown = isShown;
     this.applyStates();
   }
 
@@ -437,7 +442,7 @@ export class WsprGlobe {
     const sel = this.selected;
     this.spots.forEach((s, i) => {
       let v = 1;
-      if (this.hidden.has(s.band)) v = 0;
+      if (!this.isShown(s.band)) v = 0;
       else if (sel) v = s.tx === sel || s.rx === sel ? 1.8 : DIM;
       st.array.fill(v, i * V, (i + 1) * V);
       ping.array[i] = v;
@@ -542,7 +547,7 @@ export class WsprGlobe {
     bestD = 13;
     const tmp = new THREE.Vector3();
     this.spots.forEach((s, i) => {
-      if (this.hidden.has(s.band)) return;
+      if (!this.isShown(s.band)) return;
       if (this.selected && s.tx !== this.selected && s.rx !== this.selected) return;
       const m = this.mids[i];
       if (tmp.copy(m).normalize().dot(camDir) < horizon + 0.02) return;

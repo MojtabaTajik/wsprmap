@@ -1,156 +1,108 @@
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './style.css';
-import { ApiError, fetchCallSpots, fetchSpots, fetchStats, planSampling, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
-import { BANDS, bandInfo, KNOWN_BANDS } from './bands';
+import { ApiError, fetchCallSpots, sanitizeCall, WINDOWS, type Spot, type WindowStats } from './api';
+import { BANDS, bandInfo } from './bands';
 import { MAX_ARCS } from './config';
 import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
+import { Poller } from './poller';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const CYCLE_MS = 120000;
-const POLL_OFFSET_MS = 30000; // spots land a little after their 2-minute slot ends
 
 // ---- State ----
-let win: TimeWindow = WINDOWS[0];
-let live = true;
 let stats: WindowStats | null = null;
 let baseSpots: Spot[] = [];
 let extraSpots = new Map<number, Spot>();
 let spots: Spot[] = [];
-let hidden = new Set<number>();
+// Band filter: either a solo set (allow-list) or a set of hidden bands (deny-list).
+let solo: Set<number> | null = null;
+let hiddenBands = new Set<number>();
+const bandShown = (b: number) => (solo ? solo.has(b) : !hiddenBands.has(b));
 let selected: string | null = null;
-let nextPollAt = 0;
-let pollTimer = 0;
-let failures = 0;
-let gen = 0;
-let ctrl: AbortController | null = null;
 let seenFeed = new Set<number>();
-let busy = false;
-let hasData = false;
+let lookupCtrl: AbortController | null = null;
 
 const globe = new WsprGlobe($('globe'), {
   onHover: showTooltip,
   onSelect: (call) => select(call, false),
 });
 
+const poller = new Poller({
+  loading() {
+    const w = poller.win;
+    showOverlay('Tuning in', `Reading the last ${w.label} of spots from WSPR.live`);
+    $('panelExplore').classList.add('loading');
+    $('feed').classList.add('skeleton');
+    $('feed').innerHTML = '<li></li>'.repeat(7);
+  },
+  success(s, fetched, mode) {
+    stats = s;
+    baseSpots = fetched;
+    $('panelExplore').classList.remove('loading');
+    $('feed').classList.remove('skeleton');
+    $('toast').hidden = true;
+    applyData(mode);
+    hideOverlay();
+  },
+  failure(err, blocking) {
+    const msg = err instanceof ApiError ? err.message : 'Something went wrong loading spots';
+    if (blocking) {
+      showOverlay(msg, 'The public server can be busy. We will try again automatically.', true);
+      $('feed').classList.remove('skeleton');
+    } else showToast(`${msg}. Showing the last data.`);
+  },
+  change: paintLive,
+});
+const win = () => poller.win;
+
 // ---- Windows control ----
 const winEl = $('windows');
 winEl.innerHTML = '<span class="thumb"></span>' + WINDOWS.map((w) => `<button role="tab" data-win="${w.id}">${w.label}</button>`).join('');
 function paintWindow() {
-  const i = WINDOWS.indexOf(win);
+  const i = WINDOWS.indexOf(win());
   (winEl.querySelector('.thumb') as HTMLElement).style.transform = `translateX(${i * 100}%)`;
   winEl.querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === i));
 }
 winEl.addEventListener('click', (e) => {
   const id = (e.target as HTMLElement).closest('button')?.dataset.win;
   const w = WINDOWS.find((x) => x.id === id);
-  if (!w || w === win) return;
-  win = w;
+  if (!w || w === win()) return;
+  lookupCtrl?.abort();
   extraSpots.clear();
+  poller.setWindow(w);
   paintWindow();
-  void refresh('window');
 });
 paintWindow();
 
 // ---- Live pill ----
 const liveBtn = $('live');
-liveBtn.addEventListener('click', () => {
-  live = !live;
-  if (live) schedule();
-  else clearTimeout(pollTimer);
-  paintLive();
-});
+liveBtn.addEventListener('click', () => poller.setLive(!poller.live));
 function paintLive() {
+  const { live, busy, failures, hasData } = poller;
   const t = $('liveText');
   liveBtn.classList.toggle('on', live && !busy && failures === 0);
   liveBtn.classList.toggle('busy', busy);
-  liveBtn.classList.toggle('err', failures > 0 && !busy);
+  liveBtn.classList.toggle('err', live && failures > 0 && !busy);
   if (busy) t.textContent = hasData ? 'Updating' : 'Connecting';
-  else if (failures > 0) t.textContent = 'Retrying';
   else if (!live) t.textContent = 'Paused';
+  else if (failures > 0) t.textContent = 'Retrying';
   else {
-    const left = Math.max(0, Math.round((nextPollAt - Date.now()) / 1000));
+    const left = Math.max(0, Math.round((poller.nextAt - Date.now()) / 1000));
     const latest = spots.length ? `${utcClock(Math.max(...spots.map((s) => s.t)))} UTC · ` : '';
     t.textContent = `Live · ${latest}next ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   }
 }
 setInterval(paintLive, 1000);
 
-// ---- Fetch loop ----
-function schedule() {
-  clearTimeout(pollTimer);
-  if (!live) return;
-  const period = CYCLE_MS * win.cycles;
-  let at = Math.ceil((Date.now() - POLL_OFFSET_MS) / period) * period + POLL_OFFSET_MS;
-  if (at - Date.now() < 45000) at += period;
-  nextPollAt = at;
-  pollTimer = window.setTimeout(() => void refresh('poll'), at - Date.now());
-}
-
-async function refresh(kind: 'window' | 'poll' | 'retry') {
-  ctrl?.abort();
-  const mine = ++gen;
-  ctrl = new AbortController();
-  const { signal } = ctrl;
-  busy = true;
-  paintLive();
-  if (kind === 'window' || !hasData) {
-    showOverlay('Tuning in', `Reading the last ${win.label} of spots from WSPR.live`);
-    $('panelExplore').classList.add('loading');
-    if (kind === 'window') {
-      $('feed').innerHTML = '';
-      $('feed').classList.add('skeleton');
-      $('feed').innerHTML = '<li></li>'.repeat(7);
-    }
-  }
-  try {
-    const s = await fetchStats(win, signal);
-    if (mine !== gen) return;
-    s.bands = s.bands.filter((b) => KNOWN_BANDS.has(b.band));
-    const plan = planSampling(s.bands);
-    const fetched = await fetchSpots(win, plan, signal);
-    if (mine !== gen) return;
-    stats = s;
-    baseSpots = fetched;
-    failures = 0;
-    hasData = true;
-    $('panelExplore').classList.remove('loading');
-    $('feed').classList.remove('skeleton');
-    $('toast').hidden = true;
-    applyData(kind === 'poll' ? 'new' : 'stagger');
-    hideOverlay();
-    schedule();
-  } catch (err) {
-    if (mine !== gen || signal.aborted) return;
-    failures++;
-    const msg = err instanceof ApiError ? err.message : 'Something went wrong loading spots';
-    if (!hasData || kind === 'window') {
-      showOverlay(msg, 'The public server can be busy. We will try again automatically.', true);
-      $('feed').classList.remove('skeleton');
-    } else {
-      showToast(`${msg}. Showing the last data.`);
-    }
-    const wait = Math.min(120000, 15000 * 2 ** (failures - 1));
-    nextPollAt = Date.now() + wait;
-    clearTimeout(pollTimer);
-    pollTimer = window.setTimeout(() => void refresh('retry'), wait);
-  } finally {
-    if (mine === gen) {
-      busy = false;
-      paintLive();
-    }
-  }
-}
-
 function applyData(mode: 'stagger' | 'new') {
-  const cutoff = Date.now() / 1000 - win.minutes * 60 - 120;
+  const cutoff = Date.now() / 1000 - win().minutes * 60 - 120;
   const map = new Map<number, Spot>();
   for (const s of baseSpots) map.set(s.id, s);
   for (const s of extraSpots.values()) if (s.t >= cutoff) map.set(s.id, s);
   spots = [...map.values()].sort((a, b) => b.t - a.t).slice(0, MAX_ARCS);
   globe.setSpots(spots, mode);
-  globe.setHiddenBands(hidden);
+  globe.setBandFilter(bandShown);
   if (selected && !globe.getStation(selected)) selected = null;
   globe.setSelected(selected);
   renderStats();
@@ -199,7 +151,7 @@ function renderChips() {
     .map((id) => {
       const b = bandInfo(id);
       const c = counts.get(id) ?? 0;
-      return `<button class="chip${hidden.has(id) ? ' off' : ''}" data-band="${id}" style="--c:${b.color};--w:${Math.max(4, (c / max) * 100)}%" aria-pressed="${!hidden.has(id)}">
+      return `<button class="chip${bandShown(id) ? '' : ' off'}" data-band="${id}" style="--c:${b.color};--w:${Math.max(4, (c / max) * 100)}%" aria-pressed="${bandShown(id)}">
         <span class="top"><span class="dot"></span>${b.label}</span><span class="n">${fmtCompact(c)}</span><span class="bar"></span></button>`;
     })
     .join('');
@@ -209,18 +161,23 @@ chipsEl.addEventListener('click', (e) => {
   if (!btn) return;
   const id = Number(btn.dataset.band);
   if (e.shiftKey || e.altKey) {
-    // Solo: hide every other band.
-    hidden = new Set([...chipsEl.querySelectorAll<HTMLElement>('.chip')].map((c) => Number(c.dataset.band)).filter((b) => b !== id));
-  } else if (hidden.has(id)) hidden.delete(id);
-  else hidden.add(id);
+    // Solo this band, or clear solo if it is already the only one.
+    solo = solo && solo.size === 1 && solo.has(id) ? null : new Set([id]);
+  } else if (solo) {
+    if (solo.has(id)) solo.delete(id);
+    else solo.add(id);
+    if (!solo.size) solo = null;
+  } else if (hiddenBands.has(id)) hiddenBands.delete(id);
+  else hiddenBands.add(id);
   afterFilter();
 });
 $('bandsReset').addEventListener('click', () => {
-  hidden = new Set();
+  hiddenBands = new Set();
+  solo = null;
   afterFilter();
 });
 function afterFilter() {
-  globe.setHiddenBands(hidden);
+  globe.setBandFilter(bandShown);
   renderChips();
   renderFeed();
 }
@@ -228,12 +185,12 @@ function afterFilter() {
 // ---- Feed ----
 const feedEl = $('feed');
 function feedSpots(): Spot[] {
-  return spots.filter((s) => !hidden.has(s.band) && (!selected || s.tx === selected || s.rx === selected)).slice(0, 40);
+  return spots.filter((s) => bandShown(s.band) && (!selected || s.tx === selected || s.rx === selected)).slice(0, 40);
 }
 function renderFeed() {
   const list = feedSpots();
   if (!list.length) {
-    feedEl.innerHTML = `<li class="empty" style="display:block;cursor:default"><b>${hasData ? 'No spots to show' : 'Waiting for spots'}</b>${hasData ? 'Nothing matches the current band filter or station. Try showing all bands.' : 'Spots will appear here as soon as they arrive.'}</li>`;
+    feedEl.innerHTML = `<li class="empty" style="display:block;cursor:default"><b>${poller.hasData ? 'No spots to show' : 'Waiting for spots'}</b>${poller.hasData ? 'Nothing matches the current band filter or station. Try showing all bands.' : 'Spots will appear here as soon as they arrive.'}</li>`;
     return;
   }
   const first = seenFeed.size === 0;
@@ -300,41 +257,60 @@ function renderSelection() {
 const searchEl = $<HTMLInputElement>('search');
 const suggestEl = $('suggest');
 let suggestIdx = 0;
-let suggestions: Station[] = [];
+interface Suggestion {
+  call: string;
+  station?: Station; // absent for the "look up on the server" row
+}
+let suggestions: Suggestion[] = [];
 function renderSuggest() {
   const q = sanitizeCall(searchEl.value);
   if (!q) {
     suggestEl.hidden = true;
+    suggestions = [];
     return;
   }
   suggestions = globe
     .getStations()
     .filter((s) => s.call.includes(q))
-    .sort((a, b) => Number(b.call.startsWith(q)) - Number(a.call.startsWith(q)) || b.tx + b.rx - (a.tx + a.rx))
-    .slice(0, 6);
-  suggestIdx = Math.min(suggestIdx, Math.max(0, suggestions.length - 1));
-  const rows = suggestions.map(
-    (s, i) => `<li role="option" data-call="${escapeHtml(s.call)}" class="${i === suggestIdx ? 'on' : ''}">${escapeHtml(s.call)}<small>${escapeHtml(s.loc)} · ${s.tx + s.rx} spots</small></li>`,
-  );
-  if (!suggestions.some((s) => s.call === q)) rows.push(`<li class="remote" data-remote="${escapeHtml(q)}">Look up ${escapeHtml(q)} in the last ${win.label}<small>↵</small></li>`);
-  suggestEl.innerHTML = rows.join('');
+    .sort((a, b) => Number(b.call === q) - Number(a.call === q) || Number(b.call.startsWith(q)) - Number(a.call.startsWith(q)) || b.tx + b.rx - (a.tx + a.rx))
+    .slice(0, 6)
+    .map((station) => ({ call: station.call, station }));
+  if (!suggestions.some((s) => s.call === q)) suggestions.push({ call: q });
+  suggestIdx = Math.min(suggestIdx, suggestions.length - 1);
+  suggestEl.innerHTML = suggestions
+    .map((s, i) =>
+      s.station
+        ? `<li role="option" data-i="${i}" class="${i === suggestIdx ? 'on' : ''}">${escapeHtml(s.call)}<small>${escapeHtml(s.station.loc)} · ${s.station.tx + s.station.rx} spots</small></li>`
+        : `<li role="option" data-i="${i}" class="remote${i === suggestIdx ? ' on' : ''}">Look up ${escapeHtml(s.call)} in the last ${escapeHtml(win().label)}<small>↵</small></li>`,
+    )
+    .join('');
   suggestEl.hidden = false;
 }
 async function goToCall(call: string) {
   suggestEl.hidden = true;
   searchEl.blur();
   if (!globe.getStation(call)) {
+    lookupCtrl?.abort();
+    const ctrl = (lookupCtrl = new AbortController());
+    const epoch = poller.epoch;
+    const w = win();
     showToast(`Looking up ${call}…`);
     try {
-      const found = await fetchCallSpots(call, win);
+      const found = await fetchCallSpots(call, w, ctrl.signal);
+      if (ctrl.signal.aborted || epoch !== poller.epoch) return; // window changed while waiting
       if (!found.length) {
-        showToast(`No spots for ${call} in the last ${win.label}`);
+        showToast(`No spots for ${call} in the last ${w.label}`);
         return;
       }
       found.forEach((s) => extraSpots.set(s.id, s));
       applyData('new');
+      if (!globe.getStation(call)) {
+        showToast(`${call} has spots, but they are beyond the ${MAX_ARCS.toLocaleString('en-US')} arc limit for this window`);
+        return;
+      }
       $('toast').hidden = true;
     } catch (err) {
+      if (ctrl.signal.aborted) return;
       showToast(err instanceof ApiError ? err.message : 'Lookup failed');
       return;
     }
@@ -349,13 +325,15 @@ searchEl.addEventListener('focus', renderSuggest);
 searchEl.addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
-    suggestIdx = (suggestIdx + (e.key === 'ArrowDown' ? 1 : -1) + Math.max(1, suggestions.length)) % Math.max(1, suggestions.length);
+    const n = Math.max(1, suggestions.length);
+    suggestIdx = (suggestIdx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
     renderSuggest();
   } else if (e.key === 'Enter') {
     const q = sanitizeCall(searchEl.value);
-    const pick = suggestions[suggestIdx]?.call.includes(q) && suggestions[suggestIdx];
-    if (pick) void goToCall(pick.call);
-    else if (q) void goToCall(q);
+    // An exact match always wins; otherwise take the highlighted row (which may be the look-up row).
+    const pick = suggestions.find((s) => s.station && s.call === q) ?? suggestions[suggestIdx];
+    const call = pick?.call ?? q;
+    if (call) void goToCall(call);
   } else if (e.key === 'Escape') {
     searchEl.value = '';
     suggestEl.hidden = true;
@@ -365,13 +343,11 @@ searchEl.addEventListener('keydown', (e) => {
 });
 suggestEl.addEventListener('mousedown', (e) => {
   const li = (e.target as HTMLElement).closest<HTMLElement>('li');
-  if (!li) return;
+  const pick = li ? suggestions[Number(li.dataset.i)] : undefined;
+  if (!pick) return;
   e.preventDefault();
-  const call = li.dataset.call ?? li.dataset.remote;
-  if (call) {
-    searchEl.value = call;
-    void goToCall(call);
-  }
+  searchEl.value = pick.call;
+  void goToCall(pick.call);
 });
 searchEl.addEventListener('blur', () => setTimeout(() => (suggestEl.hidden = true), 120));
 window.addEventListener('keydown', (e) => {
@@ -430,7 +406,7 @@ function showToast(msg: string) {
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (t.hidden = true), 7000);
 }
-$('retry').addEventListener('click', () => void refresh('window'));
+$('retry').addEventListener('click', () => poller.retryNow());
 
 // ---- Bottom controls & dock ----
 let rotate = true;
@@ -454,11 +430,10 @@ $('dock').querySelector('.dock-tabs')!.addEventListener('click', (e) => {
 });
 setTimeout(() => document.querySelector('.hint')?.classList.add('gone'), 14000);
 
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && live && hasData && Date.now() > nextPollAt) void refresh('poll');
-});
+document.addEventListener('visibilitychange', () => poller.setHidden(document.hidden));
 
 // Expose a read-only handle for headless checks.
 (window as unknown as { __wspr: unknown }).__wspr = { get spots() { return spots; }, get stats() { return stats; }, globe };
 
-void refresh('window');
+poller.hidden = document.hidden;
+poller.start();

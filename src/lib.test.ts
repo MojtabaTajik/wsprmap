@@ -16,6 +16,25 @@ describe('geo', () => {
     expect(r(40)).toBeCloseTo(100.3, 0);
     expect(r(20)).toBeGreaterThan(115);
   });
+  it('keeps antipodal arcs above the surface instead of through the globe', () => {
+    const [x, y, z] = toCartesian(48.5, 11, 1);
+    const lat2 = -48.5;
+    const lon2 = 11 - 180;
+    const p = arcPoints(48.5, 11, lat2, lon2, 40, 0.2);
+    expect([x, y, z].length).toBe(3);
+    for (let i = 0; i <= 40; i++) {
+      const r = Math.hypot(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+      expect(r).toBeGreaterThan(100); // never dips under the surface
+      expect(Number.isFinite(r)).toBe(true);
+    }
+    const mid = Math.hypot(p[60], p[61], p[62]);
+    expect(mid).toBeGreaterThan(115);
+    // Endpoints land on A and B.
+    const [bx, by, bz] = toCartesian(lat2, lon2, 100.3);
+    expect(p[120]).toBeCloseTo(bx, 0);
+    expect(p[121]).toBeCloseTo(by, 0);
+    expect(p[122]).toBeCloseTo(bz, 0);
+  });
   it('subsolar point follows the solstice and noon UTC', () => {
     const s = subsolarPoint(new Date('2026-12-21T12:00:00Z'));
     expect(s.lat).toBeCloseTo(-23.4, 0);
@@ -27,10 +46,10 @@ describe('geo', () => {
 });
 
 describe('sampling', () => {
-  it('rounds modulus up to a coarse step', () => {
+  it('rounds modulus up to a power of two so samples nest', () => {
     expect(niceMod(0.4)).toBe(1);
-    expect(niceMod(5)).toBe(6);
-    expect(niceMod(5000)).toBe(5120);
+    expect(niceMod(5)).toBe(8);
+    expect(niceMod(5000)).toBe(8192);
   });
   it('keeps small bands whole and thins big ones', () => {
     const plan = planSampling([

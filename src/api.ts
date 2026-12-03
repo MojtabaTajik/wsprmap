@@ -1,3 +1,4 @@
+import { KNOWN_BANDS } from './bands';
 import { SPOT_BUDGET } from './config';
 
 const ENDPOINT = 'https://db1.wspr.live/';
@@ -57,6 +58,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status?: number,
+    public retryAfterMs?: number,
   ) {
     super(message);
   }
@@ -76,7 +78,7 @@ const sleep = (ms: number, signal?: AbortSignal) =>
     });
   });
 
-/** Run a query against WSPR.live. Retries rate limits, server errors and timeouts with backoff. */
+/** Run a query against WSPR.live. Retries server errors and timeouts; rate limits are left to the caller's backoff. */
 export async function query(sql: string, signal?: AbortSignal): Promise<JsonCompact> {
   const url = `${ENDPOINT}?query=${encodeURIComponent(`${sql} FORMAT JSONCompact`)}`;
   const delays = [1500, 4000];
@@ -85,16 +87,13 @@ export async function query(sql: string, signal?: AbortSignal): Promise<JsonComp
       const timeout = AbortSignal.timeout(TIMEOUT_MS);
       const res = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       if (res.ok) return (await res.json()) as JsonCompact;
-      const retryable = res.status === 429 || res.status >= 500;
-      if (!retryable || attempt >= delays.length) {
-        throw new ApiError(
-          res.status === 429 ? 'WSPR.live is rate limiting requests' : `WSPR.live returned HTTP ${res.status}`,
-          res.status,
-        );
+      if (res.status === 429) {
+        const secs = Number(res.headers.get('Retry-After'));
+        throw new ApiError('WSPR.live is rate limiting requests', 429, Number.isFinite(secs) && secs > 0 ? secs * 1000 : undefined);
       }
+      if (res.status < 500 || attempt >= delays.length) throw new ApiError(`WSPR.live returned HTTP ${res.status}`, res.status);
     } catch (err) {
-      if (signal?.aborted) throw err;
-      if (err instanceof ApiError) throw err;
+      if (signal?.aborted || err instanceof ApiError) throw err;
       if (attempt >= delays.length) {
         const timedOut = err instanceof DOMException && err.name === 'TimeoutError';
         throw new ApiError(timedOut ? 'WSPR.live took too long to answer' : 'Could not reach WSPR.live');
@@ -124,7 +123,17 @@ export async function fetchStats(win: TimeWindow, signal?: AbortSignal): Promise
     FROM wspr.rx WHERE ${since(win.minutes)} GROUP BY band WITH TOTALS ORDER BY band`;
   const seriesSql = `SELECT toUnixTimestamp(toStartOfInterval(time, INTERVAL ${win.bucket} MINUTE)) AS t, count() AS c
     FROM wspr.rx WHERE ${since(win.minutes)} GROUP BY t ORDER BY t`;
-  const [bands, series] = await Promise.all([query(bandsSql, signal), query(seriesSql, signal)]);
+  // If one query fails, cancel its sibling so a struggling server is not asked twice.
+  const local = new AbortController();
+  const linked = signal ? AbortSignal.any([signal, local.signal]) : local.signal;
+  let bands: JsonCompact;
+  let series: JsonCompact;
+  try {
+    [bands, series] = await Promise.all([query(bandsSql, linked), query(seriesSql, linked)]);
+  } catch (err) {
+    local.abort();
+    throw err;
+  }
   const rows = bands.data.map(toBandStat);
   const total = bands.totals ? toBandStat([0, ...bands.totals.slice(1)]) : emptyStat();
   // The first bucket is cut off by the window start and the last is still filling.
@@ -136,12 +145,9 @@ function emptyStat(): BandStat {
   return { band: 0, count: 0, tx: 0, rx: 0, maxDist: 0, maxTx: '', maxRx: '' };
 }
 
-const NICE_MODS = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024];
-
-/** Round up to a coarse step so the hash-sample stays stable between polls. */
+/** Round up to a power of two. Samples for powers of two nest, so a step in mod keeps half the arcs. */
 export function niceMod(x: number): number {
-  for (const m of NICE_MODS) if (m >= x) return m;
-  return Math.ceil(x / 1024) * 1024;
+  return x <= 1 ? 1 : 2 ** Math.ceil(Math.log2(x));
 }
 
 export interface SamplePlan {
@@ -206,5 +212,5 @@ export async function fetchCallSpots(call: string, win: TimeWindow, signal?: Abo
   const c = sanitizeCall(call);
   if (!c) return [];
   const sql = `SELECT ${COLS} FROM wspr.rx WHERE ${since(win.minutes)} AND (tx_sign = '${c}' OR rx_sign = '${c}') ORDER BY time DESC LIMIT 400`;
-  return (await query(sql, signal)).data.map(toSpot);
+  return (await query(sql, signal)).data.map(toSpot).filter((s) => KNOWN_BANDS.has(s.band));
 }

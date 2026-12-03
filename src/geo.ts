@@ -30,6 +30,27 @@ export function arcPoints(
     const t = i / segments;
     let ka: number;
     let kb: number;
+    if (sinO < 1e-6 && dot < 0) {
+      // Antipodal: every great circle works, so rotate A about any perpendicular axis.
+      const h: [number, number, number] = Math.abs(a[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+      let ax = a[1] * h[2] - a[2] * h[1];
+      let ay = a[2] * h[0] - a[0] * h[2];
+      let az = a[0] * h[1] - a[1] * h[0];
+      const al = Math.hypot(ax, ay, az);
+      ax /= al;
+      ay /= al;
+      az /= al;
+      const c = Math.cos(t * Math.PI);
+      const sn = Math.sin(t * Math.PI);
+      const x = a[0] * c + (ay * a[2] - az * a[1]) * sn;
+      const y = a[1] * c + (az * a[0] - ax * a[2]) * sn;
+      const z = a[2] * c + (ax * a[1] - ay * a[0]) * sn;
+      const r = GLOBE_RADIUS * (1.003 + peak * Math.sin(Math.PI * t));
+      out[i * 3] = x * r;
+      out[i * 3 + 1] = y * r;
+      out[i * 3 + 2] = z * r;
+      continue;
+    }
     if (sinO < 1e-6) {
       ka = 1 - t;
       kb = t;
