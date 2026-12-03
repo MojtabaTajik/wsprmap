@@ -4,6 +4,7 @@ import { createRateLimiter } from './ratelimit';
 import { createApp, type Upstream } from './app';
 import { ApiError } from '../src/upstream';
 import { createSemaphore } from './semaphore';
+import { encodeBasic } from '../src/balloon';
 
 describe('cycleExpiry', () => {
   it('expires at the next poll point, at least 20 s away', () => {
@@ -161,6 +162,28 @@ describe('app', () => {
     let blocked = 0;
     for (let i = 0; i < 12; i++) if ((await get(app, `/api/path?a=${i},${i + 5},0,10&b=24,46,122,146`, 'z')).status === 429) blocked++;
     expect(blocked).toBeGreaterThan(0);
+  });
+  it('balloon endpoint: validates, decodes server-side, caches', async () => {
+    const T0 = 1_800_000_000 - (1_800_000_000 % 600) + 240;
+    const m = encodeBasic({ grid56: 'KM', altitudeM: 12000, tempC: -20, volts: 3.9, speedKn: 40, gpsValid: true }, '08');
+    const sqls: string[] = [];
+    const app = createApp({
+      upstream: async (sql) => {
+        sqls.push(sql);
+        if (sql.includes("tx_sign = 'KR4OGH'")) return { data: [[T0, 'DL1AAA', 14097062, 'JN58']] };
+        return { data: [[T0 + 120, 'DL1AAA', 14097063, m.call, m.grid4, m.powerDbm]] };
+      },
+    });
+    expect((await get(app, '/api/balloon?call=KR4OGH&band=14&id13=zz&days=1')).status).toBe(400);
+    expect((await get(app, '/api/balloon?call=KR4OGH&band=14&days=30')).status).toBe(400);
+    expect((await get(app, "/api/balloon?call='%3B--&band=14&days=1")).status).toBe(400);
+    expect(sqls).toHaveLength(0);
+    const r = await get(app, '/api/balloon?call=kr4ogh&band=14&id13=08&days=1');
+    const body = await r.json();
+    expect(body.fixes).toHaveLength(1);
+    expect(body.fixes[0]).toMatchObject({ altitudeM: 12000, grid6: 'JN58km' });
+    expect((await get(app, '/api/balloon?call=KR4OGH&band=14&id13=08&days=1')).headers.get('x-cache')).toBe('HIT');
+    expect(sqls).toHaveLength(2);
   });
   it('rate limits per IP', async () => {
     const app = createApp({ upstream: upstreamMock().fn, rateLimit: { max: 2, windowMs: 60000 } });

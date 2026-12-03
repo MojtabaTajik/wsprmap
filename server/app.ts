@@ -20,6 +20,7 @@ import {
   type TimeWindow,
 } from '../src/sql';
 import { KNOWN_BANDS } from '../src/bands';
+import { parseId13, trackBalloon, validateBalloon, type BalloonParams } from '../src/balloon';
 import { SPOT_BUDGET } from '../src/config';
 import { Cache, cycleExpiry } from './cache';
 import { createRateLimiter } from './ratelimit';
@@ -163,6 +164,18 @@ export function createApp(opts: AppOptions) {
     load: (p) => heavy(async () => parsePath(await upstream(pathSql(p.a, p.b)))),
   });
 
+  const balloon = run<BalloonParams>({
+    limit: { max: 10, windowMs: 60000 },
+    parse: (q) => {
+      const p = validateBalloon(q.get('call') ?? '', Number(q.get('band')), parseId13(q.get('id13')), Number(q.get('days') ?? 1));
+      if (!p) throw new BadRequest('Invalid balloon query. Use call, band (e.g. 14), optional id13 (e.g. 06 or Q6) and days (1, 3 or 7).');
+      return p;
+    },
+    key: (p) => `balloon:${p.call}:${p.band}:${p.id13 ?? '-'}:${p.days}`,
+    expiry: () => (t) => t + 5 * 60000,
+    load: (p) => heavy(() => trackBalloon(p, upstream)),
+  });
+
   const routes: Record<string, { limiter?: ReturnType<typeof createRateLimiter>; handle: (q: URLSearchParams) => Promise<{ value: unknown; status: string; age: number }> }> = {
     '/api/stats': stats,
     '/api/spots': spots,
@@ -170,6 +183,7 @@ export function createApp(opts: AppOptions) {
     '/api/station': station,
     '/api/activity': activity,
     '/api/path': path,
+    '/api/balloon': balloon,
   };
 
   async function handle(req: Request, ip: string): Promise<Response> {

@@ -128,6 +128,7 @@ export class WsprGlobe {
   private stationPts: THREE.Points | null = null;
   private pingPts: THREE.Points | null = null;
   private rings: THREE.Group | null = null;
+  private track: THREE.Group | null = null;
 
   private spots: Spot[] = [];
   private stations = new Map<string, Station>();
@@ -495,6 +496,61 @@ export class WsprGlobe {
       group.add(new THREE.LineLoop(g, m));
     });
     this.rings = group;
+    scene.add(group);
+  }
+
+  /**
+   * Balloon track: a polyline whose height follows altitude (exaggerated about 40x so it is visible),
+   * colored from blue (low) to gold (high), with faint drop lines to the ground and a bright head marker.
+   * Segments across gaps longer than `gapSec` are left open (balloons often stop transmitting at night).
+   */
+  setTrack(points: { lat: number; lon: number; alt: number; t: number }[] | null, gapSec = 3 * 3600) {
+    const scene = this.globe.scene();
+    if (this.track) {
+      scene.remove(this.track);
+      this.track.children.forEach((c) => {
+        const o = c as THREE.Mesh;
+        o.geometry.dispose();
+        (o.material as THREE.Material).dispose();
+      });
+      this.track = null;
+    }
+    if (!points || !points.length) return;
+    const pos = (p: { lat: number; lon: number; alt: number }, lift = true) => toCartesian(p.lat, p.lon, GLOBE_RADIUS * (1.004 + (lift ? Math.min(p.alt, 21340) / 21340 : 0) * 0.04));
+    const low = hexToRgb('#38bdf8');
+    const high = hexToRgb('#ffe066');
+    const lineV: number[] = [];
+    const lineC: number[] = [];
+    const dropV: number[] = [];
+    points.forEach((p, i) => {
+      const k = Math.min(1, p.alt / 14000);
+      const c = [0, 1, 2].map((j) => low[j] + (high[j] - low[j]) * k);
+      if (i > 0 && p.t - points[i - 1].t <= gapSec) {
+        const q = points[i - 1];
+        const kq = Math.min(1, q.alt / 14000);
+        lineV.push(...pos(q), ...pos(p));
+        lineC.push(...[0, 1, 2].map((j) => low[j] + (high[j] - low[j]) * kq), ...c);
+      }
+      if (i % 6 === 0) dropV.push(...pos(p, false), ...pos(p));
+    });
+    const group = new THREE.Group();
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.Float32BufferAttribute(lineV, 3));
+    lg.setAttribute('color', new THREE.Float32BufferAttribute(lineC, 3));
+    group.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false })));
+    const dg = new THREE.BufferGeometry();
+    dg.setAttribute('position', new THREE.Float32BufferAttribute(dropV, 3));
+    group.add(new THREE.LineSegments(dg, new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.18, depthWrite: false })));
+    const head = new THREE.BufferGeometry();
+    head.setAttribute('position', new THREE.Float32BufferAttribute(pos(points[points.length - 1]), 3));
+    head.setAttribute('aColor', new THREE.Float32BufferAttribute(high, 3));
+    head.setAttribute('aSize', new THREE.Float32BufferAttribute([8], 1));
+    head.setAttribute('aState', new THREE.Float32BufferAttribute([1], 1));
+    const pts = new THREE.Points(head, this.stationMat);
+    pts.frustumCulled = false;
+    group.add(pts);
+    group.children.forEach((c) => ((c as THREE.Object3D).frustumCulled = false));
+    this.track = group;
     scene.add(group);
   }
 

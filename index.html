@@ -41,10 +41,11 @@
       </nav>
 
       <aside class="panel glass panel-left" id="panelExplore">
-        <div class="seg two" id="modes" role="tablist" aria-label="View">
+        <div class="seg three" id="modes" role="tablist" aria-label="View">
           <span class="thumb"></span>
           <button role="tab" data-mode="global" class="on">Explore</button>
-          <button role="tab" data-mode="station">My station</button>
+          <button role="tab" data-mode="station">Station</button>
+          <button role="tab" data-mode="balloon">Balloon</button>
         </div>
         <div class="view" id="viewExplore">
         <div class="seg" id="windows" role="tablist" aria-label="Time window"></div>
@@ -100,12 +101,39 @@
             </section>
           </div>
         </div>
+
+        <div class="view" id="viewBalloon" hidden>
+          <form class="setup" id="balloonForm" autocomplete="off">
+            <div class="setup-title">Track a pico balloon</div>
+            <p class="setup-sub">Enter the flight callsign and band. Telemetry is found and decoded automatically. Add the two-character channel id to narrow it down.</p>
+            <div class="balloon-fields">
+              <input id="balCall" type="text" placeholder="Callsign" maxlength="12" autocapitalize="characters" spellcheck="false" aria-label="Balloon callsign" />
+              <select id="balBand" aria-label="Band"></select>
+              <input id="balId" type="text" placeholder="id13" maxlength="2" autocapitalize="characters" spellcheck="false" aria-label="Channel id, optional (for example 06 or Q6)" title="Optional: first and third character of the telemetry callsign, e.g. 06 or Q6" />
+            </div>
+            <button class="btn wide" type="submit">Track balloon</button>
+            <div class="form-error" id="balError" hidden></div>
+          </form>
+          <div id="balloonView" hidden>
+            <div class="station-head">
+              <div><div class="label">Balloon</div><div class="station-call mono" id="balName"></div><div class="station-sub" id="balSub"></div></div>
+              <button class="link" id="balChange">Change</button>
+            </div>
+            <div class="seg three" id="balDays" role="tablist" aria-label="Period"><span class="thumb"></span></div>
+            <div class="stat-grid" id="balStats"></div>
+            <section>
+              <div class="section-head"><span class="label">Altitude</span><span class="badge" id="altNote"></span></div>
+              <svg id="altChart" viewBox="0 0 280 64" preserveAspectRatio="none" aria-hidden="true"></svg>
+            </section>
+            <p class="fine" id="balNote"></p>
+          </div>
+        </div>
       </aside>
 
       <aside class="panel glass panel-right" id="panelFeed">
         <section class="selection" id="selection" hidden></section>
         <div class="section-head">
-          <span class="label">Latest spots</span>
+          <span class="label" id="feedTitle">Latest spots</span>
           <span class="badge" id="feedBadge">sampled</span>
         </div>
         <ul class="feed" id="feed"></ul>

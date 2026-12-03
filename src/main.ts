@@ -1,13 +1,14 @@
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './style.css';
-import { ApiError, fetchCallSpots, fetchStationSpots, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
+import { ApiError, fetchBalloon, fetchCallSpots, fetchStationSpots, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
 import { isPlausibleCall, STATION_WINDOWS } from './sql';
 import { BANDS, bandInfo } from './bands';
 import { MAX_ARCS } from './config';
 import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
+import { BALLOON_DAYS, knToKmh, parseId13, parseSavedBalloon, validateBalloon, type BalloonResult } from './balloon';
 import { initPathExplorer } from './pathui';
 import { initSpaceStrip } from './spacebar';
 import { filterByDirection, loadCall, otherEnd, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, type Direction } from './station';
@@ -37,8 +38,14 @@ interface StationData {
   call: string;
   spots: Spot[];
 }
-type Loaded = GlobalData | StationData;
-type View = 'global' | 'station';
+interface BalloonData {
+  kind: 'balloon';
+  key: string;
+  result: BalloonResult;
+}
+type Loaded = GlobalData | StationData | BalloonData;
+type View = 'global' | 'station' | 'balloon';
+const VIEWS: View[] = ['global', 'station', 'balloon'];
 
 let view: View = 'global';
 let myCall = '';
@@ -66,7 +73,7 @@ const poller = new Poller<Loaded>(
       $('feed').innerHTML = '<li></li>'.repeat(7);
     },
     success(data, mode) {
-      if (data.kind === 'global' ? view !== 'global' : view !== 'station' || data.call !== myCall) return; // stale for the current view
+      if (data.kind !== view || (data.kind === 'station' && data.call !== myCall) || (data.kind === 'balloon' && data.key !== balloonKey())) return; // stale for the current view
       $('panelExplore').classList.remove('loading');
       $('feed').classList.remove('skeleton');
       $('toast').hidden = true;
@@ -74,9 +81,11 @@ const poller = new Poller<Loaded>(
         stats = data.stats;
         baseSpots = data.spots;
         applyData(mode);
-      } else {
+      } else if (data.kind === 'station') {
         stationSpots = data.spots;
         applyStation(mode, mode === 'stagger');
+      } else {
+        applyBalloon(data.result, mode);
       }
       hideOverlay();
     },
@@ -174,20 +183,29 @@ function setView(v: View) {
   view = v;
   lookupCtrl?.abort();
   extraSpots.clear();
-  paintSeg(modesEl, v === 'global' ? 0 : 1);
+  paintSeg(modesEl, VIEWS.indexOf(v));
   modesEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.mode === v));
   viewExplore.hidden = v !== 'global';
   viewStation.hidden = v !== 'station';
+  $('viewBalloon').hidden = v !== 'balloon';
+  $('feedTitle').textContent = v === 'balloon' ? 'Decoded positions' : 'Latest spots';
   globe.setRings(null, []);
+  globe.setTrack(null);
   select(null, false);
   if (v === 'global') {
     globe.setBandFilter(bandShown);
     poller.configure(loadGlobal as never, globalWin);
     paintSeg(winEl, WINDOWS.indexOf(globalWin));
-  } else {
+  } else if (v === 'station') {
     globe.setBandFilter(() => true);
     if (myCall) startStation();
     else showCallForm();
+  } else {
+    globe.setBandFilter(() => true);
+    spots = [];
+    globe.setSpots([], 'new');
+    if (balloon) startBalloon();
+    else showBalloonForm();
   }
 }
 
@@ -318,6 +336,160 @@ function renderPolar(list: Spot[], call: string, rings: number[]) {
   $('polarNote').textContent = dir === 'both' ? 'filled: heard me · ring: I heard' : dir === 'heardMe' ? 'who heard me' : 'who I heard';
 }
 
+// ---- Pico balloon ----
+const BALLOON_WINDOWS: TimeWindow[] = BALLOON_DAYS.map((d) => ({ id: `${d}d`, label: `${d}d`, minutes: d * 1440, bucket: 0, cycles: 5 }));
+const BALLOON_KEY = 'skywave.balloon';
+let balloon: { call: string; band: number; id13: string | null } | null = null;
+try {
+  balloon = parseSavedBalloon(localStorage.getItem(BALLOON_KEY));
+} catch {
+  /* storage unavailable */
+}
+let balloonWin = BALLOON_WINDOWS[0];
+let lastBalloon: BalloonResult | null = null;
+const balloonKey = () => (balloon ? `${balloon.call}:${balloon.band}:${balloon.id13 ?? ''}` : '');
+const balloonDaysEl = $('balDays');
+const balBand = $<HTMLSelectElement>('balBand');
+balBand.innerHTML = BANDS.filter((b) => b.id >= 1)
+  .map((b) => `<option value="${b.id}"${b.id === 14 ? ' selected' : ''}>${b.label}</option>`)
+  .join('');
+
+const loadBalloonData = (b: NonNullable<typeof balloon>) => async (w: TimeWindow, signal: AbortSignal): Promise<Loaded> => ({
+  kind: 'balloon',
+  key: `${b.call}:${b.band}:${b.id13 ?? ''}`,
+  result: await fetchBalloon({ ...b, days: w.minutes / 1440 }, signal),
+});
+
+buildSeg(balloonDaysEl, BALLOON_WINDOWS, (w) => {
+  if (w === poller.win || view !== 'balloon') return;
+  balloonWin = w;
+  poller.setWindow(w);
+  paintSeg(balloonDaysEl, BALLOON_WINDOWS.indexOf(w));
+});
+paintSeg(balloonDaysEl, 0);
+
+function showBalloonForm(error = '') {
+  poller.stop();
+  hideOverlay();
+  lastBalloon = null;
+  globe.setTrack(null);
+  $('balloonForm').hidden = false;
+  $('balloonView').hidden = true;
+  $<HTMLInputElement>('balCall').value = balloon?.call ?? '';
+  $<HTMLInputElement>('balId').value = balloon?.id13 ?? '';
+  if (balloon) balBand.value = String(balloon.band);
+  const err = $('balError');
+  err.hidden = !error;
+  err.textContent = error;
+  renderFeed();
+  setTimeout(() => $('balCall').focus(), 50);
+}
+
+function startBalloon() {
+  if (!balloon) return;
+  $('balloonForm').hidden = true;
+  $('balloonView').hidden = false;
+  $('balName').textContent = balloon.call;
+  $('balSub').textContent = `${bandInfo(balloon.band).label}${balloon.id13 ? ` · channel id ${balloon.id13}` : ''}`;
+  $('balStats').innerHTML = '';
+  $('balNote').textContent = '';
+  poller.configure(loadBalloonData(balloon) as never, balloonWin);
+}
+
+$('balloonForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const id13 = parseId13($<HTMLInputElement>('balId').value);
+  const p = validateBalloon($<HTMLInputElement>('balCall').value, Number(balBand.value), id13, 1);
+  const err = $('balError');
+  if (!p) {
+    err.hidden = false;
+    err.textContent = id13 === undefined ? 'The channel id is two characters: 0, 1 or Q, then a digit (for example 06 or Q6). Leave it empty if unsure.' : 'Enter the flight callsign: 3 to 12 letters and digits, with at least one of each.';
+    return;
+  }
+  balloon = { call: p.call, band: p.band, id13: p.id13 };
+  try {
+    localStorage.setItem(BALLOON_KEY, JSON.stringify(balloon));
+  } catch {
+    /* not remembered */
+  }
+  startBalloon();
+});
+$('balChange').addEventListener('click', () => showBalloonForm());
+
+function applyBalloon(r: BalloonResult, mode: 'stagger' | 'new') {
+  lastBalloon = r;
+  spots = [];
+  globe.setSpots([], 'new');
+  const pts = r.fixes.map((f) => ({ lat: f.lat, lon: f.lon, alt: f.altitudeM, t: f.t }));
+  globe.setTrack(pts);
+  const last = r.fixes[r.fixes.length - 1];
+  if (last && mode === 'stagger') globe.focus(last.lat, last.lon, 2.1);
+  const freq = r.freqHz ? ` · ${(r.freqHz / 1e6).toFixed(4)} MHz` : '';
+  const id = last ? ` · channel id ${escapeHtml(last.id13)}` : '';
+  $('balSub').innerHTML = `${escapeHtml(bandInfo(r.band).label)}${r.startMinute !== null ? ` · starts at :${String(r.startMinute).padStart(2, '0')}` : ''}${freq}${id}`;
+  const days = r.days;
+  if (!last) {
+    $('balStats').innerHTML = '';
+    $('altChart').innerHTML = '';
+    $('altNote').textContent = '';
+    $('balNote').innerHTML = r.regularSlots
+      ? `<b>No telemetry matched.</b> ${escapeHtml(r.call)} was heard in ${fmtInt(r.regularSlots)} slots, but no decodable telemetry message from the same receivers followed. Try adding the channel id, a longer period, or check the band.`
+      : `<b>Nothing heard.</b> No transmissions from ${escapeHtml(r.call)} on ${escapeHtml(bandInfo(r.band).label)} in the last ${days} day${days > 1 ? 's' : ''}. Check the callsign and band.`;
+    renderFeed();
+    return;
+  }
+  const kmh = knToKmh(last.speedKn);
+  $('balStats').innerHTML = `
+    <div><div class="label">Altitude</div><div class="mini">${fmtInt(last.altitudeM)}<small>m</small></div><div class="sub">${fmtInt(last.altitudeM * 3.28084)} ft</div></div>
+    <div><div class="label">Speed</div><div class="mini">${fmtInt(kmh)}<small>km/h</small></div><div class="sub">${last.speedKn} kn${last.speedKn >= 82 ? ' (max of scale)' : ''}</div></div>
+    <div><div class="label">Last fix</div><div class="mini">${ago(last.t)}<small>ago</small></div><div class="sub">${utcClock(last.t)} UTC</div></div>
+    <div><div class="label">Position</div><div class="mini mono" style="font-size:15px">${escapeHtml(last.grid6)}</div><div class="sub">${last.lat.toFixed(2)}°, ${last.lon.toFixed(2)}°</div></div>
+    <div><div class="label">Temperature</div><div class="mini">${last.tempC}<small>°C</small></div><div class="sub">on board</div></div>
+    <div><div class="label">Battery</div><div class="mini">${last.volts.toFixed(2)}<small>V</small></div><div class="sub">${last.gpsValid ? 'GPS lock' : 'no GPS lock'}</div></div>`;
+  drawAltitude(r);
+  const low = r.fixes.length < 3 ? '<b>Low confidence.</b> Only a few fixes matched, and a callsign that is not a balloon can match another flight by chance. ' : '';
+  $('balNote').innerHTML = `${low}${fmtInt(r.fixes.length)} fixes from ${fmtInt(r.regularSlots)} transmit slots (${fmtInt(r.partialSlots)} without telemetry). Height on the globe is exaggerated.`;
+  renderFeed();
+}
+
+function drawAltitude(r: BalloonResult) {
+  const svg = $('altChart');
+  const f = r.fixes;
+  if (f.length < 2) {
+    svg.innerHTML = '';
+    $('altNote').textContent = f.length ? `${fmtInt(f[0].altitudeM)} m` : '';
+    return;
+  }
+  const lo = Math.min(...f.map((x) => x.altitudeM));
+  const hi = Math.max(...f.map((x) => x.altitudeM));
+  const span = Math.max(1, hi - lo);
+  const t0 = f[0].t;
+  const dt = Math.max(1, f[f.length - 1].t - t0);
+  const pts = f.map((x) => [((x.t - t0) / dt) * 280, 58 - ((x.altitudeM - lo) / span) * 50] as const);
+  const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  svg.innerHTML = `<defs><linearGradient id="altf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe066" stop-opacity=".28"/><stop offset="1" stop-color="#ffe066" stop-opacity="0"/></linearGradient></defs>
+    <path d="${line} L280,64 L0,64 Z" fill="url(#altf)"/><path d="${line}" fill="none" stroke="#ffe066" stroke-width="1.4" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  $('altNote').textContent = `${fmtInt(lo)} to ${fmtInt(hi)} m`;
+}
+
+function renderBalloonFeed() {
+  const r = lastBalloon;
+  if (!r || !r.fixes.length) {
+    feedEl.innerHTML = `<li class="empty" style="display:block;cursor:default"><b>${balloon ? 'No fixes yet' : 'No balloon selected'}</b>${balloon ? 'Decoded positions appear here.' : 'Enter a callsign to see its decoded positions.'}</li>`;
+    return;
+  }
+  feedEl.innerHTML = r.fixes
+    .slice(-40)
+    .reverse()
+    .map((f) => {
+      const k = Math.min(1, f.altitudeM / 14000);
+      const c = `color-mix(in srgb, #ffe066 ${Math.round(k * 100)}%, #38bdf8)`;
+      return `<li class="fix" data-fix="${f.t}" style="--c:${c}"><span class="dot"></span><span class="calls">${escapeHtml(f.grid6)}</span><span class="ago">${ago(f.t)}</span>
+        <span class="meta">${fmtInt(f.altitudeM)} m · ${fmtInt(knToKmh(f.speedKn))} km/h · ${f.reporters} rx</span></li>`;
+    })
+    .join('');
+}
+
 // ---- Stats ----
 function renderStats() {
   if (!stats) return;
@@ -395,6 +567,10 @@ function feedSpots(): Spot[] {
   return spots.filter((s) => bandShown(s.band) && (!selected || s.tx === selected || s.rx === selected)).slice(0, 40);
 }
 function renderFeed() {
+  if (view === 'balloon') {
+    $('feedBadge').textContent = 'decoded';
+    return renderBalloonFeed();
+  }
   const list = feedSpots();
   if (!list.length) {
     const hint =
@@ -434,6 +610,12 @@ feedEl.addEventListener('mouseover', (e) => {
 });
 feedEl.addEventListener('mouseleave', () => globe.setHoverArc(null));
 feedEl.addEventListener('click', (e) => {
+  const fix = Number((e.target as HTMLElement).closest<HTMLElement>('li[data-fix]')?.dataset.fix);
+  if (fix) {
+    const f = lastBalloon?.fixes.find((x) => x.t === fix);
+    if (f) globe.focus(f.lat, f.lon, 1.7);
+    return;
+  }
   const id = Number((e.target as HTMLElement).closest<HTMLElement>('li[data-id]')?.dataset.id);
   const s = spots.find((x) => x.id === id);
   if (!s) return;
@@ -504,6 +686,10 @@ function renderSuggest() {
 async function goToCall(call: string) {
   suggestEl.hidden = true;
   searchEl.blur();
+  if (view === 'balloon') {
+    showToast('Callsign search works in the Explore and Station views');
+    return;
+  }
   if (view === 'station' && !globe.getStation(call)) {
     showToast(`${call} is not among your spots for this window`);
     return;

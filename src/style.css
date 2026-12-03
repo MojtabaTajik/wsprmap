@@ -141,6 +141,20 @@ kbd { font: 500 11px var(--mono); color: var(--faint); border: 1px solid var(--l
 #polar .wedge { fill: var(--accent); transition: opacity 0.4s; }
 #polar circle.dot { transition: r 0.2s; }
 
+/* Balloon */
+.balloon-fields { display: grid; grid-template-columns: 1fr 76px 64px; gap: 8px; margin-bottom: 12px; }
+.balloon-fields input, .balloon-fields select { min-width: 0; height: 40px; padding: 0 10px; border-radius: 11px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line); color: var(--text); font: 600 14px var(--mono); text-transform: uppercase; outline: 0; transition: border-color 0.2s, box-shadow 0.2s; }
+.balloon-fields select { text-transform: none; font-family: var(--font); cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 17px, calc(100% - 10px) 17px; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 22px; }
+.balloon-fields select option { background: #0c101c; color: var(--text); }
+.balloon-fields input::placeholder { font-family: var(--font); text-transform: none; font-weight: 400; color: var(--faint); }
+.balloon-fields input:focus, .balloon-fields select:focus { border-color: rgba(91, 140, 255, 0.55); box-shadow: 0 0 0 4px rgba(91, 140, 255, 0.14); }
+.btn.wide { width: 100%; margin: 0; }
+#viewBalloon #balloonView { display: flex; flex-direction: column; gap: 16px; }
+#altChart { width: 100%; height: 64px; display: block; overflow: visible; }
+.fine { font-size: 11.5px; color: var(--faint); line-height: 1.5; }
+.fine b { color: var(--warn); font-weight: 600; }
+.feed li.fix { grid-template-columns: 8px 1fr auto; }
+
 /* Feed */
 .feed { overflow: auto; margin: 0 -8px; padding: 0 8px; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.15) transparent; }
 .feed li { display: grid; grid-template-columns: 8px 1fr auto; gap: 4px 11px; align-items: center; padding: 9px 8px; margin: 0 -8px; border-radius: 10px; cursor: pointer; transition: background 0.15s; }

@@ -106,3 +106,9 @@ export function fromCartesian(x: number, y: number, z: number): { lat: number; l
   lon = ((((lon + 180) % 360) + 360) % 360) - 180;
   return { lat, lon };
 }
+
+/** Great-circle distance in km. */
+export function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const a = Math.sin(((lat2 - lat1) * D2R) / 2) ** 2 + Math.cos(lat1 * D2R) * Math.cos(lat2 * D2R) * Math.sin(((lon2 - lon1) * D2R) / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(a)));
+}

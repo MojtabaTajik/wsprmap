@@ -1,6 +1,7 @@
 // Client data layer. With VITE_API_BASE set it talks to the cache proxy in /server;
 // otherwise it queries WSPR.live directly from the browser.
 import { query, ApiError } from './upstream';
+import { trackBalloon, type BalloonParams, type BalloonResult } from './balloon';
 import { KNOWN_BANDS } from './bands';
 import { SPOT_BUDGET } from './config';
 import {
@@ -110,4 +111,12 @@ export async function fetchPath(a: Box, b: Box, signal?: AbortSignal): Promise<P
     : parsePath(await query(pathSql(ra, rb), signal, { retries: [], timeoutMs: 60000 }));
   pathCache.set(key, { at: Date.now(), rows });
   return rows;
+}
+
+/** Decoded pico balloon track. The proxy does the two queries and the decoding; direct mode does it here. */
+export async function fetchBalloon(p: BalloonParams, signal?: AbortSignal): Promise<BalloonResult> {
+  if (usingProxy) {
+    return proxyGet('/api/balloon', { call: p.call, band: String(p.band), id13: p.id13 ?? '', days: String(p.days) }, signal);
+  }
+  return trackBalloon(p, (sql) => query(sql, signal, { retries: [], timeoutMs: 60000 }));
 }
