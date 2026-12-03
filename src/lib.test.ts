@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { arcPoints, subsolarPoint, toCartesian } from './geo';
 import { ago, utcZ } from './format';
+import { bandInfo, bandStatus } from './bands';
 import { bandsSql, buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, parseStationAgg, parseStats, planSampling, sanitizeCall, stationAggSql, WINDOWS } from './sql';
 
 describe('geo', () => {
@@ -119,5 +120,21 @@ describe('units and exact aggregates', () => {
     });
     expect(out.total).toMatchObject({ heardMe: 3, iHeard: 2, uniq: 4, bestI: { dist: 6000, other: 'JA' }, lastI: { t: 222, other: 'DL' } });
     expect(out.bands[0].band).toBe(14);
+  });
+});
+
+describe('band table', () => {
+  it('calls a band open only when long paths come from several transmitters', () => {
+    expect(bandStatus({ dx: 3, maxDist: 12000 })).toBe('dx');
+    expect(bandStatus({ dx: 2, maxDist: 12000 })).toBe('regional');
+    expect(bandStatus({ dx: 0, maxDist: 400 })).toBe('local');
+  });
+  it('uses ham names for LF and MF, and gives VHF and up their own colors', () => {
+    expect(bandInfo(-1).label).toBe('2200m');
+    expect(bandInfo(0).label).toBe('630m');
+    const colors = [70, 144, 432, 1296].map((id) => bandInfo(id).color);
+    expect(new Set(colors).size).toBe(4);
+    expect(colors).not.toContain(bandInfo(0).color);
+    expect(colors).not.toContain('#e2e8f0');
   });
 });

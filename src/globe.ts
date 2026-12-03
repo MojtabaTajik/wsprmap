@@ -27,6 +27,7 @@ export type Hover = { kind: 'station'; station: Station } | { kind: 'arc'; index
 export interface GlobeHooks {
   onHover(h: Hover, x: number, y: number): void;
   onSelect(call: string | null): void;
+  onArc(index: number): void;
 }
 
 const arcVert = /* glsl */ `
@@ -244,7 +245,7 @@ export class WsprGlobe {
       }
       const h = this.pick();
       if (h?.kind === 'station') this.hooks.onSelect(h.station.call);
-      else if (h?.kind === 'arc') this.hooks.onSelect(this.spots[h.index].tx);
+      else if (h?.kind === 'arc') this.hooks.onArc(h.index);
       else this.hooks.onSelect(null);
     });
   }
@@ -633,7 +634,8 @@ export class WsprGlobe {
     };
 
     let best: Hover = null;
-    let bestD = 11;
+    const fine = !window.matchMedia('(pointer: coarse)').matches;
+    let bestD = fine ? 16 : 24;
     for (const st of this.stations.values()) {
       if (!st.visible || st.unit.dot(camDir) < horizon + 0.01) continue;
       v.copy(st.unit).multiplyScalar(GLOBE_RADIUS * 1.003);
@@ -643,7 +645,7 @@ export class WsprGlobe {
     }
     if (best) return best;
 
-    bestD = 13;
+    bestD = fine ? 14 : 22;
     const tmp = new THREE.Vector3();
     this.spots.forEach((s, i) => {
       if (!this.isShown(s.band)) return;

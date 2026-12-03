@@ -3,7 +3,7 @@ import '@fontsource-variable/jetbrains-mono';
 import './style.css';
 import { ApiError, fetchBalloon, fetchCallSpots, fetchStationAgg, fetchStationSpots, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
 import { isPlausibleCall, STATION_LIMIT, STATION_WINDOWS, type StationAgg } from './sql';
-import { BANDS, bandInfo } from './bands';
+import { BANDS, bandInfo, bandStatus } from './bands';
 import { MAX_ARCS } from './config';
 import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, utcZ, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
@@ -25,12 +25,18 @@ let solo: Set<number> | null = null;
 let hiddenBands = new Set<number>();
 const bandShown = (b: number) => (solo ? solo.has(b) : !hiddenBands.has(b));
 let selected: string | null = null;
+let pinned: number | null = null;
 let seenFeed = new Set<number>();
 let lookupCtrl: AbortController | null = null;
 
 const globe = new WsprGlobe($('globe'), {
   onHover: showTooltip,
-  onSelect: (call) => select(call, false),
+  onSelect: (call) => {
+    pinned = null;
+    renderSpotCard();
+    select(call, false);
+  },
+  onArc: (i) => pinSpot(globe.getSpot(i)?.id ?? null),
 });
 
 interface StationData {
@@ -70,12 +76,14 @@ const poller = new Poller<Loaded>(
     loading() {
       showOverlay('Tuning in', view === 'station' ? `Reading the last ${poller.win.label} of ${myCall} from WSPR.live` : `Reading the last ${poller.win.label} of spots from WSPR.live`);
       $('panelExplore').classList.add('loading');
+      chipsEl.classList.add('stale');
       $('feed').classList.add('skeleton');
       $('feed').innerHTML = '<li></li>'.repeat(7);
     },
     success(data, mode) {
       if (data.kind !== view || (data.kind === 'station' && data.call !== myCall) || (data.kind === 'balloon' && data.key !== balloonKey())) return; // stale for the current view
       $('panelExplore').classList.remove('loading');
+      chipsEl.classList.remove('stale');
       $('feed').classList.remove('skeleton');
       $('toast').hidden = true;
       if (data.kind === 'global') {
@@ -516,24 +524,6 @@ function renderStats() {
   $('statDxCalls').innerHTML = t.maxTx ? `<button class="calllink" data-call="${escapeHtml(t.maxTx)}">${escapeHtml(t.maxTx)}</button> → <button class="calllink" data-call="${escapeHtml(t.maxRx)}">${escapeHtml(t.maxRx)}</button>` : '';
   const drawn = baseSpots.length;
   $('sampleNote').textContent = drawn && drawn < t.count ? `Showing ${fmtInt(drawn)} of ${fmtInt(t.count)} spots (even sample per band)` : '';
-  drawSpark(stats.series);
-}
-
-function drawSpark(series: number[]) {
-  const svg = $('spark');
-  if (series.length < 2) {
-    svg.innerHTML = '';
-    return;
-  }
-  const w = 280;
-  const h = 44;
-  const max = Math.max(...series, 1);
-  const pts = series.map((v, i) => [(i / (series.length - 1)) * w, h - 4 - (v / max) * (h - 10)] as const);
-  const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
-  const last = pts[pts.length - 1];
-  svg.innerHTML = `<defs><linearGradient id="sf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b8cff" stop-opacity=".35"/><stop offset="1" stop-color="#5b8cff" stop-opacity="0"/></linearGradient></defs>
-    <path d="${line} L${w},${h} L0,${h} Z" fill="url(#sf)"/><path d="${line}" fill="none" stroke="#7da2ff" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-    <circle cx="${last[0]}" cy="${last[1]}" r="2.6" fill="#fff"/>`;
 }
 
 $('statDxCalls').addEventListener('click', (e) => {
@@ -541,29 +531,37 @@ $('statDxCalls').addEventListener('click', (e) => {
   if (call) void goToCall(call);
 });
 
-// ---- Band chips ----
+// ---- Band table ----
 const chipsEl = $('chips');
+const STATUS_LABEL = { dx: 'DX', regional: 'Regional', local: 'Local' } as const;
 function renderChips() {
-  const counts = new Map(stats?.bands.map((b) => [b.band, b.count]));
-  const max = Math.max(1, ...counts.values());
+  const byBand = new Map(stats?.bands.map((b) => [b.band, b]));
   const known = [...BANDS.map((b) => b.id), 70, 144, 432, 1296];
-  const ids = [...new Set([...known, ...counts.keys()])].filter((id) => (counts.get(id) ?? 0) > 0).sort((a, b) => known.indexOf(a) - known.indexOf(b) || a - b);
-  chipsEl.innerHTML = ids
+  const ids = [...new Set([...known, ...byBand.keys()])].filter((id) => (byBand.get(id)?.count ?? 0) > 0).sort((a, b) => known.indexOf(a) - known.indexOf(b) || a - b);
+  const rows = ids
     .map((id) => {
       const b = bandInfo(id);
-      const c = counts.get(id) ?? 0;
-      return `<button class="chip${bandShown(id) ? '' : ' off'}" data-band="${id}" style="--c:${b.color};--w:${Math.max(4, (c / max) * 100)}%" aria-pressed="${bandShown(id)}">
-        <span class="top"><span class="dot"></span>${b.label}</span><span class="n">${fmtCompact(c)}</span><span class="bar"></span></button>`;
+      const st = byBand.get(id)!;
+      const status = bandStatus(st);
+      const only = solo?.size === 1 && solo.has(id);
+      return `<div class="brow${bandShown(id) ? '' : ' off'}" data-band="${id}" style="--c:${b.color}">
+        <button class="bmain" aria-pressed="${bandShown(id)}" title="${escapeHtml(b.label)}: ${fmtInt(st.count)} spots, ${fmtInt(st.tx)} transmitters, ${st.dx} transmitters over 3,000 km"><span class="bcols"><span class="bl"><span class="dot"></span>${b.label}</span><span class="bn r">${fmtCompact(st.count)}</span><span class="bk r">${st.maxDist ? fmtInt(st.maxDist) : '–'}</span><span class="bs s-${status}">${STATUS_LABEL[status]}</span></span></button>
+        <button class="bonly${only ? ' on' : ''}" aria-pressed="${only}" aria-label="Show only ${escapeHtml(b.label)}">only</button></div>`;
     })
     .join('');
+  chipsEl.innerHTML = `<div class="bhead"><span class="bcols"><span>Band</span><span class="r">Spots</span><span class="r">Max km</span><span>Paths</span></span></div>${rows}`;
+}
+function bandOf(e: Event): number | null {
+  const row = (e.target as HTMLElement).closest<HTMLElement>('.brow');
+  return row ? Number(row.dataset.band) : null;
 }
 chipsEl.addEventListener('click', (e) => {
-  const btn = (e.target as HTMLElement).closest<HTMLElement>('.chip');
-  if (!btn) return;
-  const id = Number(btn.dataset.band);
-  if (e.shiftKey || e.altKey) {
+  const id = bandOf(e);
+  if (id === null) return;
+  if ((e.target as HTMLElement).closest('.bonly') || e.shiftKey || e.altKey) {
     // Solo this band, or clear solo if it is already the only one.
     solo = solo && solo.size === 1 && solo.has(id) ? null : new Set([id]);
+    hiddenBands.delete(id);
   } else if (solo) {
     if (solo.has(id)) solo.delete(id);
     else solo.add(id);
@@ -572,6 +570,19 @@ chipsEl.addEventListener('click', (e) => {
   else hiddenBands.add(id);
   afterFilter();
 });
+chipsEl.addEventListener('dblclick', (e) => {
+  const id = bandOf(e);
+  if (id === null || (e.target as HTMLElement).closest('.bonly')) return;
+  solo = new Set([id]);
+  hiddenBands.delete(id);
+  afterFilter();
+});
+// Pointing at a band row previews it alone (a non-color way to tell neighbouring band colors apart).
+chipsEl.addEventListener('mouseover', (e) => {
+  const id = bandOf(e);
+  if (id !== null && view === 'global') globe.setBandFilter((b) => b === id);
+});
+chipsEl.addEventListener('mouseleave', () => view === 'global' && globe.setBandFilter(bandShown));
 $('bandsReset').addEventListener('click', () => {
   hiddenBands = new Set();
   solo = null;
@@ -608,8 +619,8 @@ function renderFeed() {
     .map((s) => {
       const b = bandInfo(s.band);
       const fresh = !first && !seenFeed.has(s.id);
-      return `<li data-id="${s.id}" class="${fresh ? 'enter' : ''}" style="--c:${b.color}"><span class="dot"></span>
-        <span class="calls">${escapeHtml(s.tx)}<i>→</i>${escapeHtml(s.rx)}</span><span class="ago">${utcZ(s.t)}</span>
+      return `<li data-id="${s.id}" tabindex="0" class="${fresh ? 'enter' : ''}" style="--c:${b.color}"><span class="dot"></span>
+        <span class="calls"><button class="cs" data-call="${escapeHtml(s.tx)}" title="Show ${escapeHtml(s.tx)}">${escapeHtml(s.tx)}</button><i>→</i><button class="cs" data-call="${escapeHtml(s.rx)}" title="Show ${escapeHtml(s.rx)}">${escapeHtml(s.rx)}</button></span><span class="ago">${utcZ(s.t)}</span>
         <span class="meta">${b.label} · ${snrText(s.snr)} · ${fmtInt(s.dist)} km</span></li>`;
     })
     .join('');
@@ -628,14 +639,49 @@ feedEl.addEventListener('click', (e) => {
     if (f) globe.focus(f.lat, f.lon, 1.7);
     return;
   }
+  const cs = (e.target as HTMLElement).closest<HTMLElement>('.cs');
+  if (cs?.dataset.call) {
+    select(cs.dataset.call, true);
+    return;
+  }
   const id = Number((e.target as HTMLElement).closest<HTMLElement>('li[data-id]')?.dataset.id);
-  const s = spots.find((x) => x.id === id);
-  if (!s) return;
-  select(selected === s.tx ? s.rx : s.tx, true);
+  if (id) pinSpot(id);
 });
+feedEl.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' || (e.target as HTMLElement).closest('.cs')) return;
+  const id = Number((e.target as HTMLElement).closest<HTMLElement>('li[data-id]')?.dataset.id);
+  if (id) pinSpot(id);
+});
+
+// ---- Pinned spot card ----
+const spotCardEl = $('spotCard');
+function pinSpot(id: number | null) {
+  pinned = id;
+  tip.hidden = true;
+  renderSpotCard();
+  globe.setHoverArc(id !== null ? globe.indexOfSpot(id) : null);
+}
+function renderSpotCard() {
+  const s = pinned !== null ? spots.find((x) => x.id === pinned) : undefined;
+  if (!s) {
+    spotCardEl.hidden = true;
+    return;
+  }
+  const b = bandInfo(s.band);
+  spotCardEl.hidden = false;
+  spotCardEl.innerHTML = `<div class="row"><div><div class="call">${escapeHtml(s.tx)} → ${escapeHtml(s.rx)}</div><div class="sub">${utcZ(s.t)} · ${ago(s.t)} ago<span class="pill" style="--c:${b.color}">${escapeHtml(b.label)}</span></div></div>
+    <button class="x" id="spotClear" aria-label="Close spot card"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+    <dl><dt>Grids</dt><dd>${escapeHtml(s.txLoc)} → ${escapeHtml(s.rxLoc)}</dd><dt>SNR</dt><dd>${snrText(s.snr)}</dd><dt>Distance</dt><dd>${fmtInt(s.dist)} km</dd><dt>Bearing</dt><dd>${Math.round(s.az)}° (TX to RX)</dd><dt>TX power</dt><dd>${watts(s.power)} (${s.power} dBm)</dd></dl>
+    <div class="btnrow"><button data-st="${escapeHtml(s.tx)}">Show ${escapeHtml(s.tx)}</button><button data-st="${escapeHtml(s.rx)}">Show ${escapeHtml(s.rx)}</button></div>`;
+  $('spotClear').addEventListener('click', () => pinSpot(null));
+  spotCardEl.querySelectorAll<HTMLElement>('button[data-st]').forEach((btn) => btn.addEventListener('click', () => select(btn.dataset.st!, true)));
+}
 
 // ---- Selection ----
 function select(call: string | null, fly: boolean) {
+  tip.hidden = true;
+  if (call) pinned = null;
+  renderSpotCard();
   selected = call && globe.getStation(call) ? call : null;
   globe.setSelected(selected);
   renderSelection();
@@ -649,6 +695,9 @@ function select(call: string | null, fly: boolean) {
 const selEl = $('selection');
 function renderSelection() {
   const st = selected ? globe.getStation(selected) : undefined;
+  const chip = $('filterChip');
+  chip.hidden = !st || (view === 'station' && st.call === myCall);
+  if (st) chip.innerHTML = `Showing <b>${escapeHtml(st.call)}</b> only <span aria-hidden="true">✕</span>`;
   if (!st || (view === 'station' && st.call === myCall)) {
     selEl.hidden = true;
     return;
@@ -823,6 +872,7 @@ function showToast(msg: string) {
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (t.hidden = true), 7000);
 }
+$('filterChip').addEventListener('click', () => select(null, false));
 $('retry').addEventListener('click', () => poller.retryNow());
 
 // ---- Bottom controls & dock ----
