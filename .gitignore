@@ -4,3 +4,5 @@ dist
 *.log
 dist-server
 .claude/
+.env
+.env.*
