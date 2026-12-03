@@ -49,7 +49,7 @@ export function countTo(el: HTMLElement, to: number, format: (n: number) => stri
 
 // ---- Distance units (km or miles), remembered on this device ----
 export type Unit = 'km' | 'mi';
-const UNIT_KEY = 'skywave.unit';
+const UNIT_KEY = 'wsprmap.unit';
 export const KM_PER_MI = 1.609344;
 let unit: Unit = 'km';
 try {

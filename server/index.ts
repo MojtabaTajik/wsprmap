@@ -43,7 +43,7 @@ const server = createServer(async (req, res) => {
     let response: Response | null;
     if (url.pathname.startsWith('/api/')) response = await app.handle(request, ip);
     else if (existsSync(staticDir) && (req.method === 'GET' || req.method === 'HEAD')) response = await serveStatic(staticDir, url.pathname, cspHeader);
-    else response = new Response('Skywave API server. Build the client (npm run build) to serve the UI from here.', { status: 404, headers: SECURITY_HEADERS });
+    else response = new Response('WSPR Map API server. Build the client (npm run build) to serve the UI from here.', { status: 404, headers: SECURITY_HEADERS });
     response ??= new Response('Not found', { status: 404, headers: SECURITY_HEADERS });
     res.writeHead(response.status, Object.fromEntries(response.headers));
     res.end(req.method === 'HEAD' ? undefined : Buffer.from(await response.arrayBuffer()));
@@ -57,4 +57,4 @@ const server = createServer(async (req, res) => {
 server.headersTimeout = 15000;
 server.requestTimeout = 15000;
 setInterval(() => app.sweep(), 30000).unref();
-server.listen(port, () => console.log(`Skywave server on http://localhost:${port}`));
+server.listen(port, () => console.log(`WSPR Map server on http://localhost:${port}`));

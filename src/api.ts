@@ -44,7 +44,7 @@ export async function proxyGet<T>(path: string, params: Record<string, string>, 
     res = await fetch(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   } catch (err) {
     if (signal?.aborted) throw err;
-    throw new ApiError('Could not reach the Skywave server');
+    throw new ApiError('Could not reach the WSPR Map server');
   }
   if (res.ok) return (await res.json()) as T;
   const secs = Number(res.headers.get('Retry-After'));

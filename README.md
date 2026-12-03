@@ -1,4 +1,6 @@
-# Skywave: live WSPR on a 3D globe
+# WSPR Map: live WSPR on a 3D globe
+
+Live at <https://wsprmap.com>.
 
 A frontend-only web app that shows live worldwide [WSPR](https://wsprnet.org) spots as animated
 great-circle arcs on an interactive globe, with a real-time day/night terminator.
@@ -48,7 +50,7 @@ npm run dev               # no server: the browser queries WSPR.live directly
 Deploy as a single process: build the client with the proxy base URL, then start the server, which also serves `dist/`.
 
 ```sh
-VITE_API_BASE=https://example.com npm run build   # the URL the proxy is served from (an empty value means direct mode)
+VITE_API_BASE=https://wsprmap.com npm run build   # the URL the proxy is served from (an empty value means direct mode)
 npm start                      # PORT=8787 by default
 ```
 
@@ -56,7 +58,7 @@ npm start                      # PORT=8787 by default
 | --- | --- | --- |
 | `VITE_API_BASE` | build time | Proxy base URL. Unset: direct WSPR.live. Empty string does the same, so for same-origin use set it to the site URL. |
 | `PORT` | server | Listen port (default 8787) |
-| `CORS_ORIGIN` | server | `Access-Control-Allow-Origin` value (default `*`). In production set it to the site origin, for example `https://example.com`. |
+| `CORS_ORIGIN` | server | `Access-Control-Allow-Origin` value (default `*`). In production set it to the site origin, for example `CORS_ORIGIN=https://wsprmap.com`. |
 | `TRUST_PROXY` | server | `1` to read the client IP from `X-Forwarded-For` (behind nginx, Caddy, etc.) |
 | `TRUST_PROXY_HOPS` | server | Proxies that append to `X-Forwarded-For` (default 1). The client IP is that many entries from the right. |
 | `CSP_REPORT_ONLY` | server | `1` sends the CSP as `Content-Security-Policy-Report-Only` |

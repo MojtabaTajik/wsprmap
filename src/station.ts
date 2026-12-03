@@ -95,7 +95,7 @@ export function sectorCounts(points: { bearing: number }[], n = 16): number[] {
   return out;
 }
 
-const KEY = 'skywave.callsign';
+const KEY = 'wsprmap.callsign';
 export function loadCall(storage: Pick<Storage, 'getItem'> | undefined = safeStorage()): string {
   try {
     return storage?.getItem(KEY) ?? '';

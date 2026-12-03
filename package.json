@@ -1,7 +1,8 @@
 {
-  "name": "wspr-vis",
+  "name": "wsprmap",
   "private": true,
   "version": "0.1.0",
+  "description": "WSPR Map: live worldwide WSPR propagation on a 3D globe (wsprmap.com)",
   "type": "module",
   "scripts": {
     "dev": "vite",

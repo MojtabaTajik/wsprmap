@@ -397,7 +397,7 @@ function renderPolar(list: Spot[], call: string, rings: number[]) {
 
 // ---- Pico balloon ----
 const BALLOON_WINDOWS: TimeWindow[] = BALLOON_DAYS.map((d) => ({ id: `${d}d`, label: `${d}d`, minutes: d * 1440, bucket: 0, cycles: 5 }));
-const BALLOON_KEY = 'skywave.balloon';
+const BALLOON_KEY = 'wsprmap.balloon';
 let balloon: { call: string; band: number; id13: string | null } | null = null;
 try {
   balloon = parseSavedBalloon(localStorage.getItem(BALLOON_KEY));
@@ -963,7 +963,7 @@ function openHelp() {
 function closeHelp() {
   helpModal.hidden = true;
   try {
-    localStorage.setItem('skywave.seenHelp', '1');
+    localStorage.setItem('wsprmap.seenHelp', '1');
   } catch {
     /* shown again next time */
   }
@@ -974,7 +974,7 @@ $('helpOk').addEventListener('click', closeHelp);
 helpModal.addEventListener('click', (e) => e.target === helpModal && closeHelp());
 window.addEventListener('keydown', (e) => e.key === 'Escape' && !helpModal.hidden && closeHelp());
 try {
-  if (!localStorage.getItem('skywave.seenHelp')) setTimeout(openHelp, 1500);
+  if (!localStorage.getItem('wsprmap.seenHelp')) setTimeout(openHelp, 1500);
 } catch {
   /* no storage: skip the first-visit card */
 }

@@ -407,7 +407,7 @@ describe('path regions', () => {
 
 describe('static headers and CSP', () => {
   it('serves files with nosniff, referrer policy and the extra CSP header', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'skywave-'));
+    const dir = mkdtempSync(join(tmpdir(), 'wsprmap-'));
     writeFileSync(join(dir, 'index.html'), '<!doctype html>');
     const r = await serveStatic(dir, '/', { 'content-security-policy': csp() });
     expect(r!.headers.get('x-content-type-options')).toBe('nosniff');

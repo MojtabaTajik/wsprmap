@@ -4,9 +4,23 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#05070d" />
-    <meta name="description" content="Live worldwide WSPR radio propagation on an interactive 3D globe." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2305070d'/%3E%3Cpath d='M5 21c5-14 17-14 22 0' fill='none' stroke='%233ddc97' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='5' cy='21' r='2.6' fill='%23fff'/%3E%3Ccircle cx='27' cy='21' r='2.6' fill='%23fff'/%3E%3C/svg%3E" />
-    <title>Skywave | Live WSPR propagation</title>
+    <meta name="description" content="Live worldwide WSPR radio propagation on an interactive 3D globe. See who is hearing whom, band by band, right now." />
+    <link rel="canonical" href="https://wsprmap.com/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="WSPR Map" />
+    <meta property="og:title" content="WSPR Map | Live WSPR propagation" />
+    <meta property="og:description" content="Live worldwide WSPR radio propagation on an interactive 3D globe. See who is hearing whom, band by band, right now." />
+    <meta property="og:url" content="https://wsprmap.com/" />
+    <meta property="og:image" content="https://wsprmap.com/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A 3D globe covered in glowing arcs, each one a WSPR radio spot." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="WSPR Map | Live WSPR propagation" />
+    <meta name="twitter:description" content="Live worldwide WSPR radio propagation on an interactive 3D globe." />
+    <meta name="twitter:image" content="https://wsprmap.com/og.png" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>WSPR Map | Live WSPR propagation</title>
   </head>
   <body>
     <div id="globe" role="img" aria-label="3D globe of live WSPR spots. The band table in the left panel gives the same information as text."></div>
@@ -19,7 +33,7 @@
           <circle cx="5" cy="21" r="2.6" fill="#fff" /><circle cx="27" cy="21" r="2.6" fill="#fff" />
           <defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#38bdf8" /><stop offset="1" stop-color="#3ddc97" /></linearGradient></defs>
         </svg>
-        <span class="brand-name">Skywave</span>
+        <span class="brand-name"><b>WSPR</b> Map</span>
       </div>
       <button id="live" class="glass live" title="Pause or resume live updates">
         <span class="live-dot"></span><span id="liveText">Connecting</span>
@@ -186,7 +200,7 @@
     <div class="modal" id="helpModal" hidden>
       <div class="modal-card glass help" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
         <div class="modal-head">
-          <div class="modal-title" id="helpTitle">What you are looking at</div>
+          <div class="modal-title" id="helpTitle">WSPR Map: what you are looking at</div>
           <button class="x" id="helpClose" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
         </div>
         <p>Each line on the globe is one <b>WSPR report</b>: a low-power beacon (the bright end) was decoded by a receiver (the other end) in a 2-minute cycle.</p>

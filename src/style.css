@@ -43,7 +43,8 @@ ul { list-style: none; padding: 0; }
 .topbar { position: fixed; z-index: 10; top: 16px; left: 16px; right: 16px; display: flex; align-items: center; gap: 12px; pointer-events: none; }
 .topbar > * { pointer-events: auto; }
 .brand { display: flex; align-items: center; gap: 10px; padding-right: 6px; }
-.brand-name { font-weight: 650; font-size: 1.214rem; letter-spacing: -0.02em; }
+.brand-name { font-weight: 500; font-size: 1.214rem; letter-spacing: 0; white-space: nowrap; }
+.brand-name b { font-weight: 700; letter-spacing: 0.02em; }
 .live { display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 8px 14px; border-radius: 999px; font-size: 0.9286rem; color: var(--muted); font-variant-numeric: tabular-nums; transition: color 0.2s, border-color 0.2s; }
 .utc { display: flex; align-items: center; min-height: 40px; padding: 0 12px; border-radius: 999px; font: 500 0.9286rem var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .controls button.txt { font: 650 0.9286rem var(--mono); }
