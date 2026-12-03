@@ -1,0 +1,49 @@
+# Skywave: live WSPR on a 3D globe
+
+A frontend-only web app that shows live worldwide [WSPR](https://wsprnet.org) spots as animated
+great-circle arcs on an interactive globe, with a real-time day/night terminator.
+Data comes straight from the public [WSPR.live](https://wspr.live) ClickHouse API (CORS enabled, no key).
+
+## Run
+
+```sh
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # type-check + production build into dist/
+npm test         # unit tests (sampling, geometry, sun position)
+```
+
+## Features
+
+- Globe with arcs colored by band; brightness follows SNR; new arcs draw in with a ping at the receiver.
+- Windows: 15m, 1h, 6h, 24h. Live mode refreshes on WSPR cycles (every 2 min for 15m/1h, every 6 min for 6h/24h). Click the Live pill to pause.
+- Band chips with counts and share bars. Click toggles a band, Shift/Alt-click solos it.
+- Stats: spots, unique TX/RX, longest path, activity sparkline.
+- Hover stations or arcs for details; click a station (or feed row) to follow its TX and RX paths.
+- Callsign search (press `/`). If the call is not in the sampled set, it is looked up in the window.
+
+## How it stays light on the server and the browser
+
+- Every query filters on `time` and `distance > 0` (self-spots dropped).
+- Two small aggregate queries give exact counts for the whole window. The spot query then samples each band
+  with `cityHash64(id) % N`, so the drawn set is stable between polls. Budget: about 3,500 spots, hard cap 4,500 arcs.
+- All arcs are one `LineSegments` draw call with a custom shader (animation runs on the GPU). Stations and pings are `Points`.
+- Hover uses screen-space picking over stations and arc midpoints, not raycasting.
+
+## Layout
+
+```
+src/api.ts      queries, retry/backoff, sampling plan
+src/globe.ts    globe.gl scene, arc/station/ping layers, picking
+src/earth.ts    dotted-land texture and day/night globe shader
+src/geo.ts      projection, great-circle arcs, subsolar point
+src/bands.ts    band names and palette
+src/main.ts     state, polling, panels, search, feed
+src/format.ts   number/time formatting
+```
+
+## Known limits
+
+- Arcs are a sample of the window (about 3.5k of up to millions). Counts and stats are exact.
+- Lines are 1 px wide (WebGL limit); brightness and glow carry the emphasis.
+- The server is shared and free: on 429/5xx the app retries with backoff and keeps the last data.

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#05070d" />
+    <meta name="description" content="Live worldwide WSPR radio propagation on an interactive 3D globe." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2305070d'/%3E%3Cpath d='M5 21c5-14 17-14 22 0' fill='none' stroke='%233ddc97' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='5' cy='21' r='2.6' fill='%23fff'/%3E%3Ccircle cx='27' cy='21' r='2.6' fill='%23fff'/%3E%3C/svg%3E" />
+    <title>Skywave | Live WSPR propagation</title>
+  </head>
+  <body>
+    <div id="globe" aria-label="3D globe of live WSPR spots"></div>
+    <div class="vignette"></div>
+
+    <header class="topbar">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+          <path d="M5 21c5-14 17-14 22 0" fill="none" stroke="url(#g)" stroke-width="2.4" stroke-linecap="round" />
+          <circle cx="5" cy="21" r="2.6" fill="#fff" /><circle cx="27" cy="21" r="2.6" fill="#fff" />
+          <defs><linearGradient id="g" x1="0" x2="1"><stop offset="0" stop-color="#38bdf8" /><stop offset="1" stop-color="#3ddc97" /></linearGradient></defs>
+        </svg>
+        <span class="brand-name">Skywave</span>
+      </div>
+      <button id="live" class="glass live" title="Pause or resume live updates">
+        <span class="live-dot"></span><span id="liveText">Connecting</span>
+      </button>
+      <div class="search glass">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2" /><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
+        <input id="search" type="text" placeholder="Find a callsign" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Search callsign" />
+        <kbd>/</kbd>
+        <ul id="suggest" class="suggest" role="listbox" hidden></ul>
+      </div>
+    </header>
+
+    <div class="dock" id="dock" data-tab="explore">
+      <nav class="dock-tabs glass" aria-label="Panels">
+        <button data-tab="explore" class="on">Explore</button>
+        <button data-tab="feed">Live feed</button>
+      </nav>
+
+      <aside class="panel glass panel-left" id="panelExplore">
+        <div class="seg" id="windows" role="tablist" aria-label="Time window"></div>
+
+        <section class="hero-stat">
+          <div class="label">Spots in window</div>
+          <div class="big" id="statSpots">–</div>
+          <svg id="spark" viewBox="0 0 280 44" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div class="mini-row">
+            <div><div class="label">Transmitters</div><div class="mini" id="statTx">–</div></div>
+            <div><div class="label">Receivers</div><div class="mini" id="statRx">–</div></div>
+            <div><div class="label">Longest path</div><div class="mini" id="statDx">–</div></div>
+          </div>
+          <div class="dx-calls" id="statDxCalls"></div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <span class="label">Bands</span>
+            <button class="link" id="bandsReset">Show all</button>
+          </div>
+          <div class="chips" id="chips"></div>
+        </section>
+      </aside>
+
+      <aside class="panel glass panel-right" id="panelFeed">
+        <section class="selection" id="selection" hidden></section>
+        <div class="section-head">
+          <span class="label">Latest spots</span>
+          <span class="badge" id="feedBadge">sampled</span>
+        </div>
+        <ul class="feed" id="feed"></ul>
+      </aside>
+    </div>
+
+    <div class="controls glass">
+      <button id="btnRotate" class="on" title="Auto rotate"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button id="btnNight" class="on" title="Day / night terminator"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+      <button id="btnReset" title="Reset view"><svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg></button>
+    </div>
+
+    <div class="hint">Drag to rotate · scroll to zoom · click a station to follow its paths</div>
+    <div class="credit">Data <a href="https://wspr.live" target="_blank" rel="noreferrer">WSPR.live</a></div>
+
+    <div id="tooltip" class="tooltip glass" hidden></div>
+
+    <div id="overlay" class="overlay">
+      <div class="overlay-card glass">
+        <div class="spinner"></div>
+        <div class="overlay-title" id="overlayTitle">Tuning in</div>
+        <div class="overlay-sub" id="overlaySub">Listening for the latest WSPR spots</div>
+        <button id="retry" class="btn" hidden>Try again</button>
+      </div>
+    </div>
+    <div id="toast" class="toast glass" hidden></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
