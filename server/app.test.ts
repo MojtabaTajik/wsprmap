@@ -185,6 +185,17 @@ describe('app', () => {
     expect((await get(app, '/api/balloon?call=KR4OGH&band=14&id13=08&days=1')).headers.get('x-cache')).toBe('HIT');
     expect(sqls).toHaveLength(2);
   });
+  it('station aggregate endpoint: exact totals, sanitized, cached', async () => {
+    const sqls: string[] = [];
+    const app = createApp({ upstream: async (sql) => (sqls.push(sql), { data: [[14, 3, 2, 4, 2, 2, 5000, 'VK', 6000, 'JA', 111, 'G', 222, 'DL']], totals: [0, 3, 2, 4, 2, 2, 5000, 'VK', 6000, 'JA', 111, 'G', 222, 'DL'] }) });
+    expect((await get(app, '/api/stationagg?call=%27%3B&window=24h')).status).toBe(400);
+    expect((await get(app, '/api/stationagg?call=K1ABC&window=15m')).status).toBe(400);
+    const r = await get(app, '/api/stationagg?call=k1abc&window=24h');
+    expect((await r.json()).total).toMatchObject({ heardMe: 3, iHeard: 2 });
+    expect((await get(app, '/api/stationagg?call=K1ABC&window=24h')).headers.get('x-cache')).toBe('HIT');
+    expect(sqls).toHaveLength(1);
+    expect(sqls[0]).toContain("tx_sign = 'K1ABC'");
+  });
   it('rate limits per IP', async () => {
     const app = createApp({ upstream: upstreamMock().fn, rateLimit: { max: 2, windowMs: 60000 } });
     expect((await get(app, '/api/stats?window=15m', 'a')).status).toBe(200);

@@ -13,17 +13,17 @@ export interface TimeWindow {
 }
 
 export const WINDOWS: TimeWindow[] = [
-  { id: '15m', label: '15m', minutes: 15, bucket: 2, cycles: 1 },
-  { id: '1h', label: '1h', minutes: 60, bucket: 5, cycles: 1 },
-  { id: '6h', label: '6h', minutes: 360, bucket: 30, cycles: 3 },
-  { id: '24h', label: '24h', minutes: 1440, bucket: 120, cycles: 3 },
+  { id: '15m', label: '15 min', minutes: 15, bucket: 2, cycles: 1 },
+  { id: '1h', label: '1 h', minutes: 60, bucket: 5, cycles: 1 },
+  { id: '6h', label: '6 h', minutes: 360, bucket: 30, cycles: 3 },
+  { id: '24h', label: '24 h', minutes: 1440, bucket: 120, cycles: 3 },
 ];
 
 /** Windows for single-station views. Longer than the live ones because one callsign is a small slice. */
 export const STATION_WINDOWS: TimeWindow[] = [
   WINDOWS[2],
   WINDOWS[3],
-  { id: '7d', label: '7d', minutes: 10080, bucket: 720, cycles: 5 },
+  { id: '7d', label: '7 d', minutes: 10080, bucket: 720, cycles: 5 },
 ];
 
 export function stationWindowById(id: string | null): TimeWindow | undefined {
@@ -63,6 +63,8 @@ export interface BandStat {
   maxDist: number;
   maxTx: string;
   maxRx: string;
+  /** Distinct transmitters with a path over 3,000 km (telemetry callsigns excluded). */
+  dx: number;
 }
 
 export interface WindowStats {
@@ -82,12 +84,20 @@ function toBandStat(r: unknown[]): BandStat {
     maxDist: Number(r[4]),
     maxTx: String(r[5] ?? ''),
     maxRx: String(r[6] ?? ''),
+    dx: Number(r[7] ?? 0),
   };
 }
 
+/**
+ * Callsigns starting with 0, 1 or Q are pico balloon telemetry (or false decodes), not amateur callsigns.
+ * They count as spots but must not set "longest path".
+ */
+export const REAL_TX = `NOT match(tx_sign, '^[01Q]')`;
+
 export function bandsSql(win: TimeWindow): string {
-  return `SELECT band, count() AS c, uniq(tx_sign) AS tx, uniq(rx_sign) AS rx, max(distance) AS md,
-    argMax(tx_sign, distance) AS mtx, argMax(rx_sign, distance) AS mrx
+  return `SELECT band, count() AS c, uniq(tx_sign) AS tx, uniq(rx_sign) AS rx, maxIf(distance, ${REAL_TX}) AS md,
+    argMaxIf(tx_sign, distance, ${REAL_TX}) AS mtx, argMaxIf(rx_sign, distance, ${REAL_TX}) AS mrx,
+    uniqIf(tx_sign, distance > 3000 AND ${REAL_TX}) AS dx
     FROM wspr.rx WHERE ${since(win.minutes)} GROUP BY band WITH TOTALS ORDER BY band`;
 }
 
@@ -98,7 +108,7 @@ export function seriesSql(win: TimeWindow): string {
 
 export function parseStats(bands: { data: unknown[][]; totals?: unknown[] }, series: { data: unknown[][] }): WindowStats {
   const rows = bands.data.map(toBandStat).filter((b) => KNOWN_BANDS.has(b.band));
-  const total = bands.totals ? toBandStat([0, ...bands.totals.slice(1)]) : { band: 0, count: 0, tx: 0, rx: 0, maxDist: 0, maxTx: '', maxRx: '' };
+  const total = bands.totals ? toBandStat([0, ...bands.totals.slice(1)]) : { band: 0, count: 0, tx: 0, rx: 0, maxDist: 0, maxTx: '', maxRx: '', dx: 0 };
   // The first bucket is cut off by the window start and the last is still filling.
   const counts = series.data.map((r) => Number(r[1]));
   return { total, bands: rows, series: counts.length > 4 ? counts.slice(1, -1) : counts };
@@ -247,4 +257,54 @@ export function parseBox(text: string | null): Box | null {
   if (latMin >= latMax) return null;
   if (lonMin === lonMax) return null;
   return { latMin, latMax, lonMin, lonMax };
+}
+
+// ---- Exact station totals ----
+
+export interface StationAggRow {
+  heardMe: number;
+  iHeard: number;
+  /** Distinct other stations, both directions. */
+  uniq: number;
+  uniqHeardMe: number;
+  uniqIHeard: number;
+  bestMe: { dist: number; other: string };
+  bestI: { dist: number; other: string };
+  lastMe: { t: number; other: string };
+  lastI: { t: number; other: string };
+}
+export interface StationAgg {
+  total: StationAggRow;
+  bands: (StationAggRow & { band: number })[];
+}
+
+/** Exact per-band totals for one callsign. The spot list is capped, so numbers that must be right come from here. */
+export function stationAggSql(call: string, minutes: number): string {
+  const c = sanitizeCall(call);
+  const tx = `tx_sign = '${c}'`;
+  const rx = `rx_sign = '${c}'`;
+  return `SELECT band, countIf(${tx}), countIf(${rx}), uniq(if(${tx}, rx_sign, tx_sign)), uniqIf(rx_sign, ${tx}), uniqIf(tx_sign, ${rx}),
+    maxIf(distance, ${tx}), argMaxIf(rx_sign, distance, ${tx}), maxIf(distance, ${rx}), argMaxIf(tx_sign, distance, ${rx}),
+    maxIf(toUnixTimestamp(time), ${tx}), argMaxIf(rx_sign, time, ${tx}), maxIf(toUnixTimestamp(time), ${rx}), argMaxIf(tx_sign, time, ${rx})
+    FROM wspr.rx WHERE ${since(minutes)} AND (${tx} OR ${rx}) GROUP BY band WITH TOTALS ORDER BY band`;
+}
+
+function toAggRow(r: unknown[]): StationAggRow {
+  return {
+    heardMe: Number(r[1]),
+    iHeard: Number(r[2]),
+    uniq: Number(r[3]),
+    uniqHeardMe: Number(r[4]),
+    uniqIHeard: Number(r[5]),
+    bestMe: { dist: Number(r[6]), other: String(r[7] ?? '') },
+    bestI: { dist: Number(r[8]), other: String(r[9] ?? '') },
+    lastMe: { t: Number(r[10]), other: String(r[11] ?? '') },
+    lastI: { t: Number(r[12]), other: String(r[13] ?? '') },
+  };
+}
+
+export function parseStationAgg(res: { data: unknown[][]; totals?: unknown[] }): StationAgg {
+  const bands = res.data.filter((r) => KNOWN_BANDS.has(Number(r[0]))).map((r) => ({ band: Number(r[0]), ...toAggRow(r) }));
+  const total = res.totals ? toAggRow([0, ...res.totals.slice(1)]) : toAggRow([0, ...new Array(13).fill(0)]);
+  return { total, bands };
 }

@@ -1,4 +1,4 @@
-import type { Spot } from './sql';
+import type { Spot, StationAgg, StationAggRow } from './sql';
 
 export type Direction = 'both' | 'heardMe' | 'iHeard';
 
@@ -117,4 +117,44 @@ function safeStorage(): Storage | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** What the station card shows. Built from exact totals when we have them, else from the capped sample. */
+export interface StationView {
+  spots: number;
+  unique: number;
+  best: { dist: number; other: string } | null;
+  last: { t: number; other: string } | null;
+  bands: { band: number; count: number }[];
+  exact: boolean;
+}
+
+export function viewFromSample(spots: Spot[], call: string): StationView {
+  const s = summarize(spots, call);
+  return {
+    spots: s.spots,
+    unique: s.unique,
+    best: s.best ? { dist: s.best.dist, other: otherEnd(s.best, call) } : null,
+    last: s.lastHeard ? { t: s.lastHeard.t, other: otherEnd(s.lastHeard, call) } : null,
+    bands: s.bands,
+    exact: false,
+  };
+}
+
+const countFor = (r: StationAggRow, dir: Direction) => (dir === 'heardMe' ? r.heardMe : dir === 'iHeard' ? r.iHeard : r.heardMe + r.iHeard);
+
+export function viewFromAgg(agg: StationAgg, dir: Direction): StationView {
+  const t = agg.total;
+  const cands = dir === 'heardMe' ? [t.bestMe] : dir === 'iHeard' ? [t.bestI] : [t.bestMe, t.bestI];
+  const best = cands.filter((c) => c.dist > 0).sort((a, b) => b.dist - a.dist)[0] ?? null;
+  const lasts = dir === 'heardMe' ? [t.lastMe] : dir === 'iHeard' ? [t.lastI] : [t.lastMe, t.lastI];
+  const last = lasts.filter((c) => c.t > 0).sort((a, b) => b.t - a.t)[0] ?? null;
+  return {
+    spots: countFor(t, dir),
+    unique: dir === 'heardMe' ? t.uniqHeardMe : dir === 'iHeard' ? t.uniqIHeard : t.uniq,
+    best,
+    last,
+    bands: agg.bands.map((b) => ({ band: b.band, count: countFor(b, dir) })).filter((b) => b.count > 0).sort((a, b) => b.count - a.count),
+    exact: true,
+  };
 }

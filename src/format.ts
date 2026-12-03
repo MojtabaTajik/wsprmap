@@ -9,8 +9,8 @@ export function fmtCompact(n: number): string {
 export function ago(unixSec: number, nowMs = Date.now()): string {
   const s = Math.max(0, Math.round(nowMs / 1000 - unixSec));
   if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`.replace(/ 0m$/, '');
+  if (s < 3600) return `${Math.floor(s / 60)} min`;
+  return `${Math.floor(s / 3600)} h ${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}`;
 }
 
 export function watts(dbm: number): string {
@@ -20,6 +20,9 @@ export function watts(dbm: number): string {
 }
 
 export const snrText = (snr: number) => `${snr > 0 ? '+' : snr < 0 ? '−' : ''}${Math.abs(snr)} dB`;
+
+/** Time of day as shown in WSJT-X and on WSPRnet: 20:22z. */
+export const utcZ = (unixSec: number) => `${utcClock(unixSec)}z`;
 
 export function utcClock(unixSec: number): string {
   const d = new Date(unixSec * 1000);

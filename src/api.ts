@@ -17,9 +17,12 @@ import {
   planSampling,
   sanitizeCall,
   seriesSql,
+  stationAggSql,
+  parseStationAgg,
   toSpot,
   type Box,
   type PathRow,
+  type StationAgg,
   type Spot,
   type TimeWindow,
   type WindowStats,
@@ -94,6 +97,20 @@ export async function fetchStationSpots(call: string, win: TimeWindow, signal?: 
     ? await proxyGet<Spot[]>('/api/station', { call: c, window: win.id }, signal)
     : (await query(callSpotsSql(c, win.minutes, STATION_LIMIT), signal)).data.map(toSpot);
   return spots.filter((s) => KNOWN_BANDS.has(s.band));
+}
+
+/** Exact totals for a callsign. Returns null when the query fails, so the card can fall back to the sample. */
+export async function fetchStationAgg(call: string, win: TimeWindow, signal?: AbortSignal): Promise<StationAgg | null> {
+  const c = sanitizeCall(call);
+  if (!c) return null;
+  try {
+    return usingProxy
+      ? await proxyGet<StationAgg>('/api/stationagg', { call: c, window: win.id }, signal)
+      : parseStationAgg(await query(stationAggSql(c, win.minutes), signal));
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return null;
+  }
 }
 
 const pathCache = new Map<string, { at: number; rows: PathRow[] }>();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { circlePoints, GLOBE_RADIUS } from './geo';
-import { filterByDirection, loadCall, otherEnd, ownPosition, polarPoints, polarXY, ringDistances, saveCall, sectorCounts, summarize } from './station';
+import { filterByDirection, loadCall, otherEnd, ownPosition, polarPoints, polarXY, ringDistances, saveCall, sectorCounts, summarize, viewFromAgg, viewFromSample } from './station';
 import type { Spot } from './sql';
 
 const spot = (o: Partial<Spot>): Spot => ({
@@ -79,5 +79,28 @@ describe('station', () => {
     // 1000 km is about 9 degrees of arc: chord between opposite ring points ~ 2*R*sin(9deg)
     const d = Math.hypot(pts[0] - pts[24], pts[1] - pts[25], pts[2] - pts[26]);
     expect(d).toBeCloseTo(2 * GLOBE_RADIUS * 1.002 * Math.sin(1000 / 6371), 0);
+  });
+});
+
+describe('exact station totals', () => {
+  const row = { heardMe: 10, iHeard: 4, uniq: 9, uniqHeardMe: 7, uniqIHeard: 3, bestMe: { dist: 9000, other: 'VK2AA' }, bestI: { dist: 12000, other: 'ZL1BB' }, lastMe: { t: 100, other: 'G4X' }, lastI: { t: 200, other: 'DL1Y' } };
+  const agg = { total: row, bands: [{ band: 14, ...row }, { band: 7, ...row, heardMe: 0, iHeard: 9 }] };
+  it('combines both directions, and picks the longer best path and the later last-heard', () => {
+    const v = viewFromAgg(agg, 'both');
+    expect(v).toMatchObject({ spots: 14, unique: 9, exact: true, best: { dist: 12000, other: 'ZL1BB' }, last: { t: 200, other: 'DL1Y' } });
+    expect(v.bands).toEqual([{ band: 7, count: 9 }, { band: 14, count: 14 }].sort((a, b) => b.count - a.count));
+  });
+  it('filters by direction', () => {
+    expect(viewFromAgg(agg, 'heardMe')).toMatchObject({ spots: 10, unique: 7, best: { dist: 9000, other: 'VK2AA' }, last: { t: 100 } });
+    const v = viewFromAgg(agg, 'iHeard');
+    expect(v).toMatchObject({ spots: 4, unique: 3, best: { dist: 12000 } });
+    expect(v.bands.map((b) => b.band)).toEqual([7, 14]);
+  });
+  it('reports no best path when nothing was heard', () => {
+    const zero = { ...row, heardMe: 0, bestMe: { dist: 0, other: '' }, lastMe: { t: 0, other: '' } };
+    expect(viewFromAgg({ total: zero, bands: [] }, 'heardMe')).toMatchObject({ best: null, last: null, spots: 0 });
+  });
+  it('falls back to a sample view that is not marked exact', () => {
+    expect(viewFromSample([], 'K1ABC')).toMatchObject({ exact: false, spots: 0, best: null });
   });
 });

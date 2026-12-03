@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { arcPoints, subsolarPoint, toCartesian } from './geo';
-import { buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, planSampling, sanitizeCall } from './sql';
+import { ago, utcZ } from './format';
+import { bandsSql, buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, parseStationAgg, parseStats, planSampling, sanitizeCall, stationAggSql, WINDOWS } from './sql';
 
 describe('geo', () => {
   it('puts lat/lon 0,0 on +z like three-globe', () => {
@@ -84,5 +85,39 @@ describe('sampling', () => {
   it('strips anything that is not a callsign character', () => {
     expect(sanitizeCall("w1aw' OR 1=1 --")).toBe('W1AWOR11');
     expect(sanitizeCall('dl/g4abc')).toBe('DL/G4ABC');
+  });
+});
+
+describe('units and exact aggregates', () => {
+  it('labels time with min and h, never m', () => {
+    expect(ago(1000, 1000_000 + 125_000)).toBe('2 min');
+    expect(ago(0, 3725_000)).toBe('1 h 02');
+    expect(ago(0, 30_000)).toBe('30s');
+    expect(utcZ(Date.UTC(2026, 11, 3, 20, 22) / 1000)).toBe('20:22z');
+    expect(WINDOWS.map((w) => w.label)).toEqual(['15 min', '1 h', '6 h', '24 h']);
+  });
+  it('keeps balloon telemetry out of the longest path but not out of the count', () => {
+    const sql = bandsSql(WINDOWS[0]);
+    expect(sql).toContain("maxIf(distance, NOT match(tx_sign, '^[01Q]'))");
+    expect(sql).toContain("argMaxIf(tx_sign, distance, NOT match(tx_sign, '^[01Q]'))");
+    expect(sql).toContain('count() AS c');
+  });
+  it('parses the dx column and tolerates its absence', () => {
+    const r = parseStats({ data: [[14, 10, 5, 6, 9000, 'K1A', 'VK2B', 4]], totals: [0, 10, 5, 6, 9000, 'K1A', 'VK2B', 4] }, { data: [] });
+    expect(r.bands[0].dx).toBe(4);
+    expect(r.total.dx).toBe(4);
+    expect(parseStats({ data: [[14, 10, 5, 6, 9000, 'K1A', 'VK2B']] }, { data: [] }).bands[0].dx).toBe(0);
+  });
+  it('builds a sanitized station aggregate query and parses it', () => {
+    const sql = stationAggSql("k1abc'; DROP", 360);
+    expect(sql).toContain("tx_sign = 'K1ABCDROP'");
+    expect(sql).not.toContain('DROP TABLE');
+    expect(sql).toContain('WITH TOTALS');
+    const out = parseStationAgg({
+      data: [[14, 3, 2, 4, 2, 2, 5000, 'VK', 6000, 'JA', 111, 'G', 222, 'DL']],
+      totals: [0, 3, 2, 4, 2, 2, 5000, 'VK', 6000, 'JA', 111, 'G', 222, 'DL'],
+    });
+    expect(out.total).toMatchObject({ heardMe: 3, iHeard: 2, uniq: 4, bestI: { dist: 6000, other: 'JA' }, lastI: { t: 222, other: 'DL' } });
+    expect(out.bands[0].band).toBe(14);
   });
 });

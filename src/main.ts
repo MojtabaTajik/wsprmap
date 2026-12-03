@@ -1,17 +1,17 @@
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './style.css';
-import { ApiError, fetchBalloon, fetchCallSpots, fetchStationSpots, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
-import { isPlausibleCall, STATION_WINDOWS } from './sql';
+import { ApiError, fetchBalloon, fetchCallSpots, fetchStationAgg, fetchStationSpots, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
+import { isPlausibleCall, STATION_LIMIT, STATION_WINDOWS, type StationAgg } from './sql';
 import { BANDS, bandInfo } from './bands';
 import { MAX_ARCS } from './config';
-import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, watts } from './format';
+import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, utcZ, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
 import { BALLOON_DAYS, knToKmh, parseId13, parseSavedBalloon, validateBalloon, type BalloonResult } from './balloon';
 import { initPathExplorer } from './pathui';
 import { initSpaceStrip } from './spacebar';
-import { filterByDirection, loadCall, otherEnd, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, type Direction } from './station';
+import { filterByDirection, loadCall, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, viewFromAgg, viewFromSample, type Direction, type StationView } from './station';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -37,6 +37,7 @@ interface StationData {
   kind: 'station';
   call: string;
   spots: Spot[];
+  agg: StationAgg | null;
 }
 interface BalloonData {
   kind: 'balloon';
@@ -54,15 +55,15 @@ let myCall = '';
   if (isPlausibleCall(saved)) myCall = saved;
 }
 let stationSpots: Spot[] = [];
+let stationAgg: StationAgg | null = null;
 let dir: Direction = 'both';
 let stationWin: TimeWindow = STATION_WINDOWS[1];
 const globalWin = WINDOWS[0];
 
-const loadStation = (call: string) => async (w: TimeWindow, signal: AbortSignal): Promise<Loaded> => ({
-  kind: 'station',
-  call,
-  spots: await fetchStationSpots(call, w, signal),
-});
+const loadStation = (call: string) => async (w: TimeWindow, signal: AbortSignal): Promise<Loaded> => {
+  const [spots, agg] = await Promise.all([fetchStationSpots(call, w, signal), fetchStationAgg(call, w, signal)]);
+  return { kind: 'station', call, spots, agg };
+};
 
 const poller = new Poller<Loaded>(
   {
@@ -83,6 +84,7 @@ const poller = new Poller<Loaded>(
         applyData(mode);
       } else if (data.kind === 'station') {
         stationSpots = data.spots;
+        stationAgg = data.agg;
         applyStation(mode, mode === 'stagger');
       } else {
         applyBalloon(data.result, mode);
@@ -268,29 +270,38 @@ function applyStation(mode: 'stagger' | 'new', refocus: boolean) {
   selected = globe.getStation(call) ? call : null;
   globe.setSelected(selected);
   const pos = ownPosition(stationSpots, call);
-  const summary = summarize(list, call);
-  const maxDist = summary.best?.dist ?? 0;
+  const sampleBest = summarize(list, call).best;
+  const maxDist = sampleBest?.dist ?? 0;
   const rings = ringDistances(maxDist);
   globe.setRings(pos, pos && maxDist ? rings : []);
   if (pos && refocus) globe.focus(pos.lat, pos.lon, 1.9);
   $('myLoc').textContent = pos ? `${pos.loc} · ${pos.lat.toFixed(1)}°, ${pos.lon.toFixed(1)}°` : 'No spots in this window';
   paintSeg($('dirSeg'), ['both', 'heardMe', 'iHeard'].indexOf(dir));
   paintSeg(stationWinEl, STATION_WINDOWS.indexOf(poller.win));
-  renderStationStats(summary, call);
+  renderStationStats(list, call);
   renderPolar(list, call, rings);
   renderFeed();
   renderSelection();
 }
 
-function renderStationStats(s: ReturnType<typeof summarize>, call: string) {
-  const dx = s.best;
-  const last = s.lastHeard;
+function renderStationStats(list: Spot[], call: string) {
+  const v: StationView = stationAgg ? viewFromAgg(stationAgg, dir) : viewFromSample(list, call);
+  const capped = stationSpots.length >= STATION_LIMIT;
+  const oldest = stationSpots.length ? Math.min(...stationSpots.map((x) => x.t)) : 0;
   $('stationStats').innerHTML = `
-    <div><div class="label">Spots</div><div class="mini">${fmtInt(s.spots)}</div><div class="sub">${stationSpots.length >= 3000 ? 'latest 3,000' : ' '}</div></div>
-    <div><div class="label">Stations</div><div class="mini">${fmtInt(s.unique)}</div><div class="sub"> </div></div>
-    <div><div class="label">Best DX</div><div class="mini">${dx ? `${fmtInt(dx.dist)}<small>km</small>` : '–'}</div><div class="sub">${dx ? escapeHtml(otherEnd(dx, call)) : ' '}</div></div>
-    <div><div class="label">Last heard</div><div class="mini">${last ? `${ago(last.t)}<small>ago</small>` : '–'}</div><div class="sub">${last ? escapeHtml(otherEnd(last, call)) : ' '}</div></div>`;
-  $('stationBands').innerHTML = s.bands.map((b) => `<span style="--c:${bandInfo(b.band).color}">${bandInfo(b.band).label} ${fmtCompact(b.count)}</span>`).join('');
+    <div><div class="label">Spots</div><div class="mini">${fmtInt(v.spots)}</div><div class="sub">${v.exact ? 'all in window' : capped ? 'latest only' : ' '}</div></div>
+    <div><div class="label">Stations</div><div class="mini">${fmtInt(v.unique)}</div><div class="sub">${dir === 'heardMe' ? 'heard you' : dir === 'iHeard' ? 'you heard' : 'both ways'}</div></div>
+    <div><div class="label">Best DX</div><div class="mini">${v.best ? `${fmtInt(v.best.dist)}<small>km</small>` : '–'}</div><div class="sub">${v.best ? escapeHtml(v.best.other) : ' '}</div></div>
+    <div><div class="label">Last heard</div><div class="mini">${v.last ? utcZ(v.last.t) : '–'}</div><div class="sub">${v.last ? `${ago(v.last.t)} ago · ${escapeHtml(v.last.other)}` : ' '}</div></div>`;
+  $('stationBands').innerHTML = v.bands.map((b) => `<span style="--c:${bandInfo(b.band).color}">${bandInfo(b.band).label} ${fmtCompact(b.count)}</span>`).join('');
+  const shown = list.length;
+  $('stationNote').innerHTML = !stationSpots.length
+    ? ''
+    : !v.exact
+      ? `Totals come from the latest ${fmtInt(stationSpots.length)} spots only${capped ? ` (back to ${utcZ(oldest)}), so they undercount a busy window` : ''}.`
+      : capped
+        ? `Totals are exact. The globe, feed and coverage plot show the latest ${fmtInt(shown)} spots, back to ${utcZ(oldest)}.`
+        : 'Totals are exact for this window.';
 }
 
 function renderPolar(list: Spot[], call: string, rings: number[]) {
@@ -488,7 +499,7 @@ function renderBalloonFeed() {
     .map((f) => {
       const k = Math.min(1, f.altitudeM / 14000);
       const c = `color-mix(in srgb, #ffe066 ${Math.round(k * 100)}%, #38bdf8)`;
-      return `<li class="fix" data-fix="${f.t}" style="--c:${c}"><span class="dot"></span><span class="calls">${escapeHtml(f.grid6)}</span><span class="ago">${ago(f.t)}</span>
+      return `<li class="fix" data-fix="${f.t}" style="--c:${c}"><span class="dot"></span><span class="calls">${escapeHtml(f.grid6)}</span><span class="ago">${utcZ(f.t)}</span>
         <span class="meta">${fmtInt(f.altitudeM)} m · ${fmtInt(knToKmh(f.speedKn))} km/h · ${f.reporters} rx</span></li>`;
     })
     .join('');
@@ -502,7 +513,9 @@ function renderStats() {
   countTo($('statTx'), t.tx, fmtCompact);
   countTo($('statRx'), t.rx, fmtCompact);
   $('statDx').innerHTML = `${fmtInt(t.maxDist)}<small>km</small>`;
-  $('statDxCalls').textContent = t.maxTx ? `${t.maxTx} → ${t.maxRx}` : '';
+  $('statDxCalls').innerHTML = t.maxTx ? `<button class="calllink" data-call="${escapeHtml(t.maxTx)}">${escapeHtml(t.maxTx)}</button> → <button class="calllink" data-call="${escapeHtml(t.maxRx)}">${escapeHtml(t.maxRx)}</button>` : '';
+  const drawn = baseSpots.length;
+  $('sampleNote').textContent = drawn && drawn < t.count ? `Showing ${fmtInt(drawn)} of ${fmtInt(t.count)} spots (even sample per band)` : '';
   drawSpark(stats.series);
 }
 
@@ -522,6 +535,11 @@ function drawSpark(series: number[]) {
     <path d="${line} L${w},${h} L0,${h} Z" fill="url(#sf)"/><path d="${line}" fill="none" stroke="#7da2ff" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
     <circle cx="${last[0]}" cy="${last[1]}" r="2.6" fill="#fff"/>`;
 }
+
+$('statDxCalls').addEventListener('click', (e) => {
+  const call = (e.target as HTMLElement).closest<HTMLElement>('.calllink')?.dataset.call;
+  if (call) void goToCall(call);
+});
 
 // ---- Band chips ----
 const chipsEl = $('chips');
@@ -591,20 +609,13 @@ function renderFeed() {
       const b = bandInfo(s.band);
       const fresh = !first && !seenFeed.has(s.id);
       return `<li data-id="${s.id}" class="${fresh ? 'enter' : ''}" style="--c:${b.color}"><span class="dot"></span>
-        <span class="calls">${escapeHtml(s.tx)}<i>→</i>${escapeHtml(s.rx)}</span><span class="ago">${ago(s.t)}</span>
+        <span class="calls">${escapeHtml(s.tx)}<i>→</i>${escapeHtml(s.rx)}</span><span class="ago">${utcZ(s.t)}</span>
         <span class="meta">${b.label} · ${snrText(s.snr)} · ${fmtInt(s.dist)} km</span></li>`;
     })
     .join('');
   list.forEach((s) => seenFeed.add(s.id));
   if (seenFeed.size > 2000) seenFeed = new Set(list.map((s) => s.id));
 }
-setInterval(() => {
-  feedEl.querySelectorAll<HTMLElement>('li[data-id]').forEach((li) => {
-    const s = spots.find((x) => x.id === Number(li.dataset.id));
-    const el = li.querySelector('.ago');
-    if (s && el) el.textContent = ago(s.t);
-  });
-}, 15000);
 feedEl.addEventListener('mouseover', (e) => {
   const id = Number((e.target as HTMLElement).closest<HTMLElement>('li[data-id]')?.dataset.id);
   globe.setHoverArc(id ? globe.indexOfSpot(id) : null);
@@ -646,7 +657,7 @@ function renderSelection() {
   selEl.hidden = false;
   selEl.innerHTML = `<div class="row"><div><div class="call">${escapeHtml(st.call)}</div><div class="sub">${escapeHtml(st.loc)} · ${st.lat.toFixed(1)}°, ${st.lon.toFixed(1)}°</div></div>
     <button class="x" id="selClear" aria-label="Clear selection"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-    <div class="stats"><div><b>${st.tx}</b><span>heard as TX</span></div><div><b>${st.rx}</b><span>heard as RX</span></div><div><b>${st.best ? fmtInt(st.best.dist) : '–'}</b><span>best km</span></div></div>
+    <div class="stats"><div><b>${st.tx}</b><span>sent (in sample)</span></div><div><b>${st.rx}</b><span>heard (in sample)</span></div><div><b>${st.best ? fmtInt(st.best.dist) : '–'}</b><span>best km</span></div></div>
     <div class="dots">${bands.map(([b]) => `<span style="--c:${bandInfo(b).color}">${bandInfo(b).label}</span>`).join('')}</div>`;
   $('selClear').addEventListener('click', () => select(null, false));
 }
@@ -775,7 +786,7 @@ function showTooltip(h: Hover, x: number, y: number) {
     const s = h.station;
     const bands = [...s.bands.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([b]) => bandInfo(b).label).join(' · ');
     tip.innerHTML = `<div class="t-call">${escapeHtml(s.call)}</div><div class="t-sub">${escapeHtml(s.loc)}</div>
-      <dl><dt>Transmitted</dt><dd>${s.tx} spots</dd><dt>Received</dt><dd>${s.rx} spots</dd><dt>Bands</dt><dd>${bands}</dd>${s.best ? `<dt>Best path</dt><dd>${fmtInt(s.best.dist)} km</dd>` : ''}</dl>`;
+      <dl><dt>Sent (sample)</dt><dd>${s.tx} spots</dd><dt>Heard (sample)</dt><dd>${s.rx} spots</dd><dt>Bands</dt><dd>${bands}</dd>${s.best ? `<dt>Best path</dt><dd>${fmtInt(s.best.dist)} km</dd>` : ''}</dl>`;
   } else {
     const s = globe.getSpot(h.index);
     if (!s) return;

@@ -13,6 +13,8 @@ import {
   planSampling,
   sanitizeCall,
   seriesSql,
+  parseStationAgg,
+  stationAggSql,
   STATION_LIMIT,
   stationWindowById,
   toSpot,
@@ -141,6 +143,13 @@ export function createApp(opts: AppOptions) {
     },
   });
 
+  const stationAgg = run<{ call: string; w: TimeWindow }>({
+    parse: (q) => ({ call: callParam(q), w: stationWindowParam(q) }),
+    key: (p) => `stationagg:${p.call}:${p.w.id}`,
+    expiry: (p) => (t) => cycleExpiry(t, p.w.cycles),
+    load: async (p) => parseStationAgg(await upstream(stationAggSql(p.call, p.w.minutes))),
+  });
+
   const activity = run<null>({
     parse: () => null,
     key: () => 'activity',
@@ -181,6 +190,7 @@ export function createApp(opts: AppOptions) {
     '/api/spots': spots,
     '/api/call': call,
     '/api/station': station,
+    '/api/stationagg': stationAgg,
     '/api/activity': activity,
     '/api/path': path,
     '/api/balloon': balloon,
