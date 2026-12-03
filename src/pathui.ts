@@ -3,7 +3,7 @@ import { bandInfo } from './bands';
 import { escapeHtml, fmtCompact, fmtInt } from './format';
 import type { WsprGlobe } from './globe';
 import { boxFromLocator, buildGrid, cellColor, cellInk, locatorPrefix, pathDays, PRESETS, type Metric, type PathDir, type Region } from './path';
-import type { PathRow } from './sql';
+import { boxesOverlap, type PathRow } from './sql';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const COLS = 24;
@@ -105,6 +105,13 @@ export function initPathExplorer(globe: WsprGlobe) {
   });
 
   async function load() {
+    if (boxesOverlap(regions.a.box, regions.b.box)) {
+      ctrl?.abort();
+      rows = null;
+      heat.innerHTML = '<div class="empty"><b>Regions A and B overlap.</b>Direction would be ambiguous. Move or resize one of them.</div>';
+      $('heatFoot').textContent = '';
+      return;
+    }
     const k = key();
     ctrl?.abort();
     ctrl = new AbortController();

@@ -2,6 +2,7 @@ import { ApiError, type JsonCompact } from '../src/upstream';
 import {
   activitySql,
   parseActivity,
+  boxesOverlap,
   parseBox,
   parsePath,
   pathSql,
@@ -197,6 +198,7 @@ export function createApp(opts: AppOptions) {
       const a = parseBox(q.get('a'));
       const b = parseBox(q.get('b'));
       if (!a || !b) throw new BadRequest('Invalid region. Use a=latMin,latMax,lonMin,lonMax and the same for b.');
+      if (boxesOverlap(a, b)) throw new BadRequest('Regions A and B overlap. Choose two separate regions.');
       return { a, b };
     },
     key: (p) => `path:${boxKey(p.a)}|${boxKey(p.b)}`,

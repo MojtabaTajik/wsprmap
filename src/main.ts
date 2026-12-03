@@ -153,6 +153,7 @@ buildSeg(winEl, WINDOWS, (w) => {
   if (w === poller.win || view !== 'global') return;
   lookupCtrl?.abort();
   extraSpots.clear();
+  globalWin = w; // remembered across view changes and written to the share hash
   poller.setWindow(w);
   paintSeg(winEl, WINDOWS.indexOf(w));
   syncHash();
@@ -925,6 +926,8 @@ function showToast(msg: string) {
   toastTimer = window.setTimeout(() => (t.hidden = true), 7000);
 }
 const dxBtn = $('dxOnly');
+const paintDxTitle = () => dxBtn.setAttribute('title', `Only paths over ${fmtDist(DX_KM)}`);
+paintDxTitle();
 dxBtn.addEventListener('click', () => {
   dxOnly = !dxOnly;
   dxBtn.setAttribute('aria-pressed', String(dxOnly));
@@ -984,6 +987,7 @@ function paintUnit() {
 unitBtn.addEventListener('click', () => {
   setUnit(getUnit() === 'km' ? 'mi' : 'km');
   paintUnit();
+  paintDxTitle();
   if (view === 'global') {
     renderStats();
     renderChips();

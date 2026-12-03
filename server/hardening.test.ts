@@ -295,6 +295,18 @@ describe('app protection', () => {
   });
 });
 
+describe('path regions', () => {
+  it('rejects overlapping regions with a 400 and no upstream call', async () => {
+    const upstream = vi.fn<Upstream>(async () => ({ data: [] }));
+    const app = createApp({ upstream });
+    const r = await get(app, '/api/path?a=40,60,-10,30&b=50,70,20,50');
+    expect(r.status).toBe(400);
+    expect((await r.json()).error).toMatch(/overlap/i);
+    expect(upstream).not.toHaveBeenCalled();
+    expect((await get(app, '/api/path?a=40,60,-10,30&b=30,50,-100,-60', 'other')).status).toBe(200);
+  });
+});
+
 describe('static headers and CSP', () => {
   it('serves files with nosniff, referrer policy and the extra CSP header', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'skywave-'));

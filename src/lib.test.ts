@@ -5,6 +5,7 @@ import { bandInfo, bandStatus } from './bands';
 import { feedOrder } from './feed';
 import { decodeShare, encodeShare } from './share';
 import type { Spot } from './sql';
+import { KNOWN_BANDS } from './bands';
 import { bandsSql, buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, parseStationAgg, parseStats, planSampling, sanitizeCall, stationAggSql, WINDOWS } from './sql';
 
 describe('geo', () => {
@@ -105,6 +106,17 @@ describe('units and exact aggregates', () => {
     expect(sql).toContain("maxIf(distance, NOT match(tx_sign, '^[01Q]'))");
     expect(sql).toContain("argMaxIf(tx_sign, distance, NOT match(tx_sign, '^[01Q]'))");
     expect(sql).toContain('count() AS c');
+  });
+  it('limits stats and station aggregates to known bands, so WITH TOTALS equals the sum of the rows listed', () => {
+    for (const sql of [bandsSql(WINDOWS[0]), stationAggSql('K1ABC', 360)]) {
+      const m = /band IN \(([\d,-]+)\)/.exec(sql);
+      expect(m).not.toBeNull();
+      const ids = m![1].split(',').map(Number);
+      expect(ids).toContain(14);
+      expect([...KNOWN_BANDS].every((b) => ids.includes(b))).toBe(true);
+      expect(ids).toHaveLength(KNOWN_BANDS.size); // nothing outside the drawn bands (malformed ids) reaches the total
+      expect(sql.indexOf('band IN')).toBeLessThan(sql.indexOf('WITH TOTALS'));
+    }
   });
   it('parses the dx column and tolerates its absence', () => {
     const r = parseStats({ data: [[14, 10, 5, 6, 9000, 'K1A', 'VK2B', 4]], totals: [0, 10, 5, 6, 9000, 'K1A', 'VK2B', 4] }, { data: [] });

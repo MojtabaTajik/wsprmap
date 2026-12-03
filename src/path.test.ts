@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { boxFromLocator, buildGrid, cellColor, cellInk, locatorPrefix } from './path';
-import { boxParam, parseBox, parsePath, pathSql, type PathRow } from './sql';
+import { boxesOverlap, boxParam, parseBox, parsePath, pathSql, type PathRow } from './sql';
 import { fromCartesian, toCartesian } from './geo';
 
 describe('locators', () => {
@@ -93,5 +93,19 @@ describe('heatmap grid', () => {
     expect([...l].sort((a, b) => a - b)).toEqual(l);
     expect(cellInk(0)).toBe('#e9edf7');
     expect(cellInk(1)).toBe('#05070d');
+  });
+});
+
+describe('boxesOverlap', () => {
+  const box = (latMin: number, latMax: number, lonMin: number, lonMax: number) => ({ latMin, latMax, lonMin, lonMax });
+  it('detects shared area, including shared edges, and accepts separate regions', () => {
+    expect(boxesOverlap(box(40, 60, -10, 30), box(50, 70, 20, 50))).toBe(true);
+    expect(boxesOverlap(box(40, 60, -10, 30), box(40, 60, 30, 50))).toBe(true); // BETWEEN is inclusive: the edge belongs to both
+    expect(boxesOverlap(box(40, 60, -10, 30), box(30, 50, -100, -60))).toBe(false);
+    expect(boxesOverlap(box(40, 60, -10, 30), box(10, 39, -10, 30))).toBe(false);
+  });
+  it('handles regions that cross the antimeridian', () => {
+    expect(boxesOverlap(box(-50, -10, 150, -170), box(-40, -20, 170, 180))).toBe(true);
+    expect(boxesOverlap(box(-50, -10, 150, -170), box(-40, -20, -160, -100))).toBe(false);
   });
 });

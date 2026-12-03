@@ -94,11 +94,15 @@ function toBandStat(r: unknown[]): BandStat {
  */
 export const REAL_TX = `NOT match(tx_sign, '^[01Q]')`;
 
+/** Only bands we draw, so the WITH TOTALS row adds up to the rows listed. */
+const KNOWN_BAND_LIST = [...KNOWN_BANDS].map((b) => Math.trunc(Number(b))).join(',');
+export const KNOWN_BAND_SQL = `band IN (${KNOWN_BAND_LIST})`;
+
 export function bandsSql(win: TimeWindow): string {
   return `SELECT band, count() AS c, uniq(tx_sign) AS tx, uniq(rx_sign) AS rx, maxIf(distance, ${REAL_TX}) AS md,
     argMaxIf(tx_sign, distance, ${REAL_TX}) AS mtx, argMaxIf(rx_sign, distance, ${REAL_TX}) AS mrx,
     uniqIf(tx_sign, distance > 3000 AND ${REAL_TX}) AS dx
-    FROM wspr.rx WHERE ${since(win.minutes)} GROUP BY band WITH TOTALS ORDER BY band`;
+    FROM wspr.rx WHERE ${since(win.minutes)} AND ${KNOWN_BAND_SQL} GROUP BY band WITH TOTALS ORDER BY band`;
 }
 
 export function seriesSql(win: TimeWindow): string {
@@ -216,6 +220,13 @@ function boxCond(p: 'tx' | 'rx', b: Box): string {
   return `(${p}_lat BETWEEN ${num(b.latMin)} AND ${num(b.latMax)} AND ${lon})`;
 }
 
+/** True when the two regions share any point. Direction A to B / B to A is meaningless then. */
+export function boxesOverlap(a: Box, b: Box): boolean {
+  if (a.latMin > b.latMax || b.latMin > a.latMax) return false;
+  const spans = (x: Box): [number, number][] => (x.lonMin <= x.lonMax ? [[x.lonMin, x.lonMax]] : [[x.lonMin, 180], [-180, x.lonMax]]);
+  return spans(a).some(([a0, a1]) => spans(b).some(([b0, b1]) => a0 <= b1 && b0 <= a1));
+}
+
 export const PATH_DAYS = 30;
 
 /**
@@ -288,7 +299,7 @@ export function stationAggSql(call: string, minutes: number): string {
   return `SELECT band, countIf(${tx}), countIf(${rx}), uniq(if(${tx}, rx_sign, tx_sign)), uniqIf(rx_sign, ${tx}), uniqIf(tx_sign, ${rx}),
     maxIf(distance, ${tx}), argMaxIf(rx_sign, distance, ${tx}), maxIf(distance, ${rx}), argMaxIf(tx_sign, distance, ${rx}),
     maxIf(toUnixTimestamp(time), ${tx}), argMaxIf(rx_sign, time, ${tx}), maxIf(toUnixTimestamp(time), ${rx}), argMaxIf(tx_sign, time, ${rx})
-    FROM wspr.rx WHERE ${since(minutes)} AND (${tx} OR ${rx}) GROUP BY band WITH TOTALS ORDER BY band`;
+    FROM wspr.rx WHERE ${since(minutes)} AND (${tx} OR ${rx}) AND ${KNOWN_BAND_SQL} GROUP BY band WITH TOTALS ORDER BY band`;
 }
 
 function toAggRow(r: unknown[]): StationAggRow {
