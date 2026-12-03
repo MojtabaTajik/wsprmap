@@ -3,6 +3,7 @@ import { arcPoints, subsolarPoint, toCartesian } from './geo';
 import { ago, distParts, fmtDist, fmtSpeed, getUnit, ringLabel, setUnit, utcZ } from './format';
 import { bandInfo, bandStatus } from './bands';
 import { feedOrder } from './feed';
+import { decodeShare, encodeShare } from './share';
 import type { Spot } from './sql';
 import { bandsSql, buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, parseStationAgg, parseStats, planSampling, sanitizeCall, stationAggSql, WINDOWS } from './sql';
 
@@ -162,5 +163,21 @@ describe('feed order', () => {
     const mk = (id: number, t: number, dist: number) => ({ id, t, dist }) as unknown as Spot;
     const out = [mk(1, 100, 5), mk(2, 200, 10), mk(3, 200, 900), mk(4, 100, 50)].sort(feedOrder).map((s) => s.id);
     expect(out).toEqual([3, 2, 4, 1]);
+  });
+});
+
+describe('share links', () => {
+  const wins = ['15m', '1h', '6h', '24h'];
+  const bands = new Set([7, 14, 21]);
+  it('round-trips window, bands and callsign, leaving defaults out', () => {
+    expect(encodeShare({ win: '15m', solo: [], call: null }, '15m')).toBe('');
+    const h = encodeShare({ win: '6h', solo: [14, 7], call: 'K1ABC' }, '15m');
+    expect(h).toBe('w=6h&b=14%2C7&c=K1ABC');
+    expect(decodeShare('#' + h, wins, bands)).toEqual({ win: '6h', solo: [14, 7], call: 'K1ABC' });
+  });
+  it('ignores anything invalid or hostile', () => {
+    expect(decodeShare('#w=99h&b=14,9999,abc,7,7&c=%27%3BDROP', wins, bands)).toEqual({ win: null, solo: [14, 7], call: null });
+    expect(decodeShare('#c=zz', wins, bands).call).toBeNull();
+    expect(decodeShare('', wins, bands)).toEqual({ win: null, solo: [], call: null });
   });
 });

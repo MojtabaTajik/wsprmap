@@ -3,13 +3,14 @@ import '@fontsource-variable/jetbrains-mono';
 import './style.css';
 import { ApiError, fetchBalloon, fetchCallSpots, fetchStationAgg, fetchStationSpots, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
 import { isPlausibleCall, STATION_LIMIT, STATION_WINDOWS, type StationAgg } from './sql';
-import { BANDS, bandInfo, bandStatus } from './bands';
+import { BANDS, KNOWN_BANDS, bandInfo, bandStatus } from './bands';
 import { MAX_ARCS } from './config';
 import { ago, countTo, distParts, escapeHtml, fmtCompact, fmtDist, fmtInt, fmtSpeed, getUnit, ringLabel, setUnit, snrText, utcClock, utcZ, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
 import { BALLOON_DAYS, knToKmh, parseId13, parseSavedBalloon, validateBalloon, type BalloonResult } from './balloon';
 import { DX_KM, feedOrder } from './feed';
+import { decodeShare, encodeShare } from './share';
 import { initPathExplorer } from './pathui';
 import { initSpaceStrip } from './spacebar';
 import { filterByDirection, loadCall, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, viewFromAgg, viewFromSample, type Direction, type StationView } from './station';
@@ -68,7 +69,17 @@ let stationSpots: Spot[] = [];
 let stationAgg: StationAgg | null = null;
 let dir: Direction = 'both';
 let stationWin: TimeWindow = STATION_WINDOWS[1];
-const globalWin = WINDOWS[0];
+let globalWin = WINDOWS[0];
+const shared = decodeShare(location.hash, WINDOWS.map((w) => w.id), KNOWN_BANDS);
+if (shared.win) globalWin = WINDOWS.find((w) => w.id === shared.win) ?? globalWin;
+if (shared.solo.length) solo = new Set(shared.solo);
+let pendingCall = shared.call;
+/** Keep the address bar in step with the Explore view so the page can be shared. */
+function syncHash() {
+  if (view !== 'global') return;
+  const h = encodeShare({ win: poller.win.id, solo: solo ? [...solo] : [], call: selected }, WINDOWS[0].id);
+  history.replaceState(null, '', h ? `#${h}` : location.pathname + location.search);
+}
 
 const loadStation = (call: string) => async (w: TimeWindow, signal: AbortSignal): Promise<Loaded> => {
   const [spots, agg] = await Promise.all([fetchStationSpots(call, w, signal), fetchStationAgg(call, w, signal)]);
@@ -94,6 +105,11 @@ const poller = new Poller<Loaded>(
         stats = data.stats;
         baseSpots = data.spots;
         applyData(mode);
+        if (pendingCall) {
+          const c = pendingCall;
+          pendingCall = null;
+          void goToCall(c);
+        }
       } else if (data.kind === 'station') {
         stationSpots = data.spots;
         stationAgg = data.agg;
@@ -114,6 +130,7 @@ const poller = new Poller<Loaded>(
   },
   loadGlobal as never,
 );
+poller.win = globalWin;
 const win = () => poller.win;
 
 // ---- Segmented controls ----
@@ -138,8 +155,9 @@ buildSeg(winEl, WINDOWS, (w) => {
   extraSpots.clear();
   poller.setWindow(w);
   paintSeg(winEl, WINDOWS.indexOf(w));
+  syncHash();
 });
-paintSeg(winEl, 0);
+paintSeg(winEl, WINDOWS.indexOf(globalWin));
 const stationWinEl = $('stationWindows');
 buildSeg(stationWinEl, STATION_WINDOWS, (w) => {
   if (w === poller.win || view !== 'station') return;
@@ -354,7 +372,7 @@ function renderPolar(list: Spot[], call: string, rings: number[]) {
   const ringEls = rings
     .map((km) => {
       const r = polarRadius(km, maxKm, R);
-      return `<circle class="ring" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}"/><text x="${cx + 3}" y="${(cy - r - 2).toFixed(1)}">${ringLabel(km)}</text>`;
+      return `<circle class="ring" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}"/><text x="${(cx + r * 0.7071 + 3).toFixed(1)}" y="${(cy - r * 0.7071 - 2).toFixed(1)}">${ringLabel(km)}</text>`;
     })
     .join('');
   const dots = pts
@@ -372,6 +390,7 @@ function renderPolar(list: Spot[], call: string, rings: number[]) {
     <text class="card" x="${cx}" y="${cy - R - 8}" text-anchor="middle">N</text><text class="card" x="${cx + R + 9}" y="${cy + 3}" text-anchor="middle">E</text>
     <text class="card" x="${cx}" y="${cy + R + 15}" text-anchor="middle">S</text><text class="card" x="${cx - R - 9}" y="${cy + 3}" text-anchor="middle">W</text>
     <circle cx="${cx}" cy="${cy}" r="2.6" fill="#fff"/>`;
+  $('polarScale').textContent = 'Distance rings use a square-root scale, so nearby paths stay readable. North is up.';
   $('polarNote').textContent = dir === 'both' ? 'filled: heard me · ring: I heard' : dir === 'heardMe' ? 'who heard me' : 'who I heard';
 }
 
@@ -605,6 +624,7 @@ $('bandsReset').addEventListener('click', () => {
   afterFilter();
 });
 function afterFilter() {
+  syncHash();
   globe.setBandFilter(bandShown);
   renderChips();
   renderFeed();
@@ -701,6 +721,7 @@ function renderSpotCard() {
 
 // ---- Selection ----
 function select(call: string | null, fly: boolean) {
+  queueMicrotask(syncHash);
   tip.hidden = true;
   if (call) pinned = null;
   renderSpotCard();
