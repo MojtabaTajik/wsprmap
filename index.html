@@ -35,9 +35,12 @@
     <div class="space glass off" id="space" aria-label="Space weather context"></div>
 
     <div class="dock" id="dock" data-tab="explore">
+      <button class="dock-handle" id="dockHandle" aria-label="Collapse panel" aria-expanded="true"><span></span></button>
       <nav class="dock-tabs glass" aria-label="Panels">
-        <button data-tab="explore" class="on">Explore</button>
-        <button data-tab="feed">Live feed</button>
+        <button data-tab="global" class="on">Bands</button>
+        <button data-tab="station">Station</button>
+        <button data-tab="balloon">Balloon</button>
+        <button data-tab="feed">Spots</button>
       </nav>
 
       <aside class="panel glass panel-left" id="panelExplore">

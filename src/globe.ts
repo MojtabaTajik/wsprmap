@@ -561,6 +561,16 @@ export class WsprGlobe {
     this.globe.pointOfView({ lat, lng: lon, altitude }, 1100);
   }
 
+  /** Shift the globe up by half of `px` so it stays centred in the part of the screen a bottom sheet leaves free. */
+  setBottomInset(px: number) {
+    const cam = this.globe.camera() as THREE.PerspectiveCamera;
+    const w = this.el.clientWidth;
+    const h = this.el.clientHeight;
+    if (px > 0) cam.setViewOffset(w, h, 0, px / 2, w, h);
+    else cam.clearViewOffset();
+    cam.updateProjectionMatrix();
+  }
+
   resetView() {
     this.globe.pointOfView({ lat: 28, lng: -25, altitude: 2.6 }, 1200);
     this.scheduleResume();

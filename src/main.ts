@@ -187,6 +187,7 @@ function setView(v: View) {
   lookupCtrl?.abort();
   extraSpots.clear();
   paintSeg(modesEl, VIEWS.indexOf(v));
+  if (dockEl) paintDockTabs();
     viewExplore.hidden = v !== 'global';
   viewStation.hidden = v !== 'station';
   $('viewBalloon').hidden = v !== 'balloon';
@@ -827,12 +828,39 @@ $('btnNight').addEventListener('click', (e) => {
   (e.currentTarget as HTMLElement).classList.toggle('on', night);
 });
 $('btnReset').addEventListener('click', () => globe.resetView());
-$('dock').querySelector('.dock-tabs')!.addEventListener('click', (e) => {
+const dockEl = $('dock');
+const mobile = window.matchMedia('(max-width: 900px)');
+function paintDockTabs() {
+  const active = dockEl.dataset.tab === 'feed' ? 'feed' : view;
+  dockEl.querySelectorAll<HTMLElement>('.dock-tabs button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.tab === active);
+    b.setAttribute('aria-pressed', String(b.dataset.tab === active));
+  });
+}
+function fitGlobe() {
+  globe.setBottomInset(mobile.matches ? dockEl.offsetHeight : 0);
+}
+dockEl.querySelector('.dock-tabs')!.addEventListener('click', (e) => {
   const tab = (e.target as HTMLElement).closest<HTMLElement>('button')?.dataset.tab;
   if (!tab) return;
-  $('dock').dataset.tab = tab;
-  $('dock').querySelectorAll('.dock-tabs button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.tab === tab));
+  dockEl.classList.remove('collapsed');
+  if (tab === 'feed') dockEl.dataset.tab = 'feed';
+  else {
+    dockEl.dataset.tab = 'explore';
+    if (tab !== view) setView(tab as View);
+  }
+  paintDockTabs();
+  fitGlobe();
 });
+$('dockHandle').addEventListener('click', () => {
+  const c = dockEl.classList.toggle('collapsed');
+  $('dockHandle').setAttribute('aria-expanded', String(!c));
+  fitGlobe();
+});
+window.addEventListener('resize', fitGlobe);
+mobile.addEventListener('change', fitGlobe);
+paintDockTabs();
+fitGlobe();
 setTimeout(() => document.querySelector('.hint')?.classList.add('gone'), 14000);
 
 document.addEventListener('visibilitychange', () => poller.setHidden(document.hidden));
