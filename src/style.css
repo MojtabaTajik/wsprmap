@@ -45,6 +45,8 @@ ul { list-style: none; padding: 0; }
 .brand { display: flex; align-items: center; gap: 10px; padding-right: 6px; }
 .brand-name { font-weight: 650; font-size: 1.214rem; letter-spacing: -0.02em; }
 .live { display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 8px 14px; border-radius: 999px; font-size: 0.9286rem; color: var(--muted); font-variant-numeric: tabular-nums; transition: color 0.2s, border-color 0.2s; }
+.utc { display: flex; align-items: center; min-height: 40px; padding: 0 14px; border-radius: 999px; font: 500 1rem var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.controls button.txt { font: 650 0.9286rem var(--mono); }
 .live:hover { color: var(--text); border-color: rgba(255, 255, 255, 0.18); }
 .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); position: relative; }
 .live.on .live-dot { background: var(--good); }
@@ -305,6 +307,7 @@ kbd { font: 500 0.9286rem var(--mono); color: var(--faint); border: 1px solid va
 .dock-handle { display: none; }
 @media (max-width: 900px) {
   .topbar { top: 12px; left: 12px; right: 12px; gap: 8px; }
+  .utc { display: none; }
   .brand-name { display: none; }
   .search { margin-left: auto; flex: none; width: 44px; height: 44px; padding: 0; }
   .search svg { position: absolute; left: 14px; pointer-events: none; }

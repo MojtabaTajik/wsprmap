@@ -5,7 +5,7 @@ import { ApiError, fetchBalloon, fetchCallSpots, fetchStationAgg, fetchStationSp
 import { isPlausibleCall, STATION_LIMIT, STATION_WINDOWS, type StationAgg } from './sql';
 import { BANDS, bandInfo, bandStatus } from './bands';
 import { MAX_ARCS } from './config';
-import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, utcZ, watts } from './format';
+import { ago, countTo, distParts, escapeHtml, fmtCompact, fmtDist, fmtInt, fmtSpeed, getUnit, ringLabel, setUnit, snrText, utcClock, utcZ, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
 import { BALLOON_DAYS, knToKmh, parseId13, parseSavedBalloon, validateBalloon, type BalloonResult } from './balloon';
@@ -24,6 +24,7 @@ let spots: Spot[] = [];
 let solo: Set<number> | null = null;
 let hiddenBands = new Set<number>();
 const bandShown = (b: number) => (solo ? solo.has(b) : !hiddenBands.has(b));
+let rotate = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let selected: string | null = null;
 let pinned: number | null = null;
 let seenFeed = new Set<number>();
@@ -37,6 +38,7 @@ const globe = new WsprGlobe($('globe'), {
     select(call, false);
   },
   onArc: (i) => pinSpot(globe.getSpot(i)?.id ?? null),
+  onRotateStop: () => paintToggle($('btnRotate'), (rotate = false)),
 });
 
 interface StationData {
@@ -160,15 +162,25 @@ function paintLive() {
   liveBtn.classList.toggle('busy', busy);
   liveBtn.classList.toggle('err', live && failures > 0 && !busy);
   if (busy) t.textContent = hasData ? 'Updating' : 'Connecting';
-  else if (!live) t.textContent = 'Paused';
+  else if (!live) t.textContent = 'Paused · click to resume';
   else if (failures > 0) t.textContent = 'Retrying';
   else {
     const left = Math.max(0, Math.round((poller.nextAt - Date.now()) / 1000));
-    const latest = spots.length ? `${utcClock(Math.max(...spots.map((s) => s.t)))} UTC · ` : '';
-    t.textContent = `Live · ${latest}next ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    const latest = view === 'global' && spots.length ? `last cycle ${utcZ(Math.max(...spots.map((s) => s.t)))} · ` : '';
+    t.textContent = `Live · ${latest}next in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   }
 }
-setInterval(paintLive, 1000);
+const clockEl = $('utcClock');
+const paintClock = () => {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  clockEl.textContent = `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}z`;
+};
+paintClock();
+setInterval(() => {
+  paintLive();
+  paintClock();
+}, 1000);
 
 function applyData(mode: 'stagger' | 'new') {
   const cutoff = Date.now() / 1000 - win().minutes * 60 - 120;
@@ -194,6 +206,8 @@ const callInput = $<HTMLInputElement>('callInput');
 
 function setView(v: View) {
   view = v;
+  searchEl.value = '';
+  closeSuggest();
   lookupCtrl?.abort();
   extraSpots.clear();
   paintSeg(modesEl, VIEWS.indexOf(v));
@@ -283,7 +297,7 @@ function applyStation(mode: 'stagger' | 'new', refocus: boolean) {
   const rings = ringDistances(maxDist);
   globe.setRings(pos, pos && maxDist ? rings : []);
   if (pos && refocus) globe.focus(pos.lat, pos.lon, 1.9);
-  $('myLoc').textContent = pos ? `${pos.loc} · ${pos.lat.toFixed(1)}°, ${pos.lon.toFixed(1)}°` : 'No spots in this window';
+  $('myLoc').textContent = pos ? pos.loc : 'No spots in this window';
   paintSeg($('dirSeg'), ['both', 'heardMe', 'iHeard'].indexOf(dir));
   paintSeg(stationWinEl, STATION_WINDOWS.indexOf(poller.win));
   renderStationStats(list, call);
@@ -299,7 +313,7 @@ function renderStationStats(list: Spot[], call: string) {
   $('stationStats').innerHTML = `
     <div><div class="label">Spots</div><div class="mini">${fmtInt(v.spots)}</div><div class="sub">${v.exact ? 'all in window' : capped ? 'latest only' : ' '}</div></div>
     <div><div class="label">Stations</div><div class="mini">${fmtInt(v.unique)}</div><div class="sub">${dir === 'heardMe' ? 'heard you' : dir === 'iHeard' ? 'you heard' : 'both ways'}</div></div>
-    <div><div class="label">Best DX</div><div class="mini">${v.best ? `${fmtInt(v.best.dist)}<small>km</small>` : '–'}</div><div class="sub">${v.best ? escapeHtml(v.best.other) : ' '}</div></div>
+    <div><div class="label">Best DX</div><div class="mini">${v.best ? `${distParts(v.best.dist)[0]}<small>${getUnit()}</small>` : '–'}</div><div class="sub">${v.best ? escapeHtml(v.best.other) : ' '}</div></div>
     <div><div class="label">Last heard</div><div class="mini">${v.last ? utcZ(v.last.t) : '–'}</div><div class="sub">${v.last ? `${ago(v.last.t)} ago · ${escapeHtml(v.last.other)}` : ' '}</div></div>`;
   $('stationBands').innerHTML = v.bands.map((b) => `<span style="--c:${bandInfo(b.band).color}">${bandInfo(b.band).label} ${fmtCompact(b.count)}</span>`).join('');
   const shown = list.length;
@@ -338,7 +352,7 @@ function renderPolar(list: Spot[], call: string, rings: number[]) {
   const ringEls = rings
     .map((km) => {
       const r = polarRadius(km, maxKm, R);
-      return `<circle class="ring" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}"/><text x="${cx + 3}" y="${(cy - r - 2).toFixed(1)}">${km >= 1000 ? `${km / 1000}k` : km} km</text>`;
+      return `<circle class="ring" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}"/><text x="${cx + 3}" y="${(cy - r - 2).toFixed(1)}">${ringLabel(km)}</text>`;
     })
     .join('');
   const dots = pts
@@ -464,9 +478,9 @@ function applyBalloon(r: BalloonResult, mode: 'stagger' | 'new') {
   const kmh = knToKmh(last.speedKn);
   $('balStats').innerHTML = `
     <div><div class="label">Altitude</div><div class="mini">${fmtInt(last.altitudeM)}<small>m</small></div><div class="sub">${fmtInt(last.altitudeM * 3.28084)} ft</div></div>
-    <div><div class="label">Speed</div><div class="mini">${fmtInt(kmh)}<small>km/h</small></div><div class="sub">${last.speedKn} kn${last.speedKn >= 82 ? ' (max of scale)' : ''}</div></div>
+    <div><div class="label">Speed</div><div class="mini">${getUnit() === 'mi' ? fmtInt(kmh / 1.609344) : fmtInt(kmh)}<small>${getUnit() === 'mi' ? 'mph' : 'km/h'}</small></div><div class="sub">${last.speedKn} kn${last.speedKn >= 82 ? ' (max of scale)' : ''}</div></div>
     <div><div class="label">Last fix</div><div class="mini">${ago(last.t)}<small>ago</small></div><div class="sub">${utcClock(last.t)} UTC</div></div>
-    <div><div class="label">Position</div><div class="mini mono" style="font-size:15px">${escapeHtml(last.grid6)}</div><div class="sub">${last.lat.toFixed(2)}°, ${last.lon.toFixed(2)}°</div></div>
+    <div><div class="label">Position</div><div class="mini mono" style="font-size:15px">${escapeHtml(last.grid6)}</div><div class="sub" title="${last.lat.toFixed(3)}°, ${last.lon.toFixed(3)}° (centre of the grid square)">grid centre</div></div>
     <div><div class="label">Temperature</div><div class="mini">${last.tempC}<small>°C</small></div><div class="sub">on board</div></div>
     <div><div class="label">Battery</div><div class="mini">${last.volts.toFixed(2)}<small>V</small></div><div class="sub">${last.gpsValid ? 'GPS lock' : 'no GPS lock'}</div></div>`;
   drawAltitude(r);
@@ -508,7 +522,7 @@ function renderBalloonFeed() {
       const k = Math.min(1, f.altitudeM / 14000);
       const c = `color-mix(in srgb, #ffe066 ${Math.round(k * 100)}%, #38bdf8)`;
       return `<li class="fix" data-fix="${f.t}" style="--c:${c}"><span class="dot"></span><span class="calls">${escapeHtml(f.grid6)}</span><span class="ago">${utcZ(f.t)}</span>
-        <span class="meta">${fmtInt(f.altitudeM)} m · ${fmtInt(knToKmh(f.speedKn))} km/h · ${f.reporters} rx</span></li>`;
+        <span class="meta">${fmtInt(f.altitudeM)} m · ${fmtSpeed(knToKmh(f.speedKn))} · ${f.reporters} rx</span></li>`;
     })
     .join('');
 }
@@ -520,7 +534,7 @@ function renderStats() {
   countTo($('statSpots'), t.count, fmtInt);
   countTo($('statTx'), t.tx, fmtCompact);
   countTo($('statRx'), t.rx, fmtCompact);
-  $('statDx').innerHTML = `${fmtInt(t.maxDist)}<small>km</small>`;
+  $('statDx').innerHTML = `${distParts(t.maxDist)[0]}<small>${getUnit()}</small>`;
   $('statDxCalls').innerHTML = t.maxTx ? `<button class="calllink" data-call="${escapeHtml(t.maxTx)}">${escapeHtml(t.maxTx)}</button> → <button class="calllink" data-call="${escapeHtml(t.maxRx)}">${escapeHtml(t.maxRx)}</button>` : '';
   const drawn = baseSpots.length;
   $('sampleNote').textContent = drawn && drawn < t.count ? `Showing ${fmtInt(drawn)} of ${fmtInt(t.count)} spots (even sample per band)` : '';
@@ -545,11 +559,11 @@ function renderChips() {
       const status = bandStatus(st);
       const only = solo?.size === 1 && solo.has(id);
       return `<div class="brow${bandShown(id) ? '' : ' off'}" data-band="${id}" style="--c:${b.color}">
-        <button class="bmain" aria-pressed="${bandShown(id)}" title="${escapeHtml(b.label)}: ${fmtInt(st.count)} spots, ${fmtInt(st.tx)} transmitters, ${st.dx} transmitters over 3,000 km"><span class="bcols"><span class="bl"><span class="dot"></span>${b.label}</span><span class="bn r">${fmtCompact(st.count)}</span><span class="bk r">${st.maxDist ? fmtInt(st.maxDist) : '–'}</span><span class="bs s-${status}">${STATUS_LABEL[status]}</span></span></button>
+        <button class="bmain" aria-pressed="${bandShown(id)}" title="${escapeHtml(b.label)}: ${fmtInt(st.count)} spots, ${fmtInt(st.tx)} transmitters, ${st.dx} transmitters over ${escapeHtml(fmtDist(3000))}"><span class="bcols"><span class="bl"><span class="dot"></span>${b.label}</span><span class="bn r">${fmtCompact(st.count)}</span><span class="bk r">${st.maxDist ? distParts(st.maxDist)[0] : '–'}</span><span class="bs s-${status}">${STATUS_LABEL[status]}</span></span></button>
         <button class="bonly${only ? ' on' : ''}" aria-pressed="${only}" aria-label="Show only ${escapeHtml(b.label)}">only</button></div>`;
     })
     .join('');
-  chipsEl.innerHTML = `<div class="bhead"><span class="bcols"><span>Band</span><span class="r">Spots</span><span class="r">Max km</span><span>Paths</span></span></div>${rows}`;
+  chipsEl.innerHTML = `<div class="bhead"><span class="bcols"><span>Band</span><span class="r">Spots</span><span class="r">Max ${getUnit()}</span><span>Paths</span></span></div>${rows}`;
 }
 function bandOf(e: Event): number | null {
   const row = (e.target as HTMLElement).closest<HTMLElement>('.brow');
@@ -621,7 +635,7 @@ function renderFeed() {
       const fresh = !first && !seenFeed.has(s.id);
       return `<li data-id="${s.id}" tabindex="0" class="${fresh ? 'enter' : ''}" style="--c:${b.color}"><span class="dot"></span>
         <span class="calls"><button class="cs" data-call="${escapeHtml(s.tx)}" title="Show ${escapeHtml(s.tx)}">${escapeHtml(s.tx)}</button><i>→</i><button class="cs" data-call="${escapeHtml(s.rx)}" title="Show ${escapeHtml(s.rx)}">${escapeHtml(s.rx)}</button></span><span class="ago">${utcZ(s.t)}</span>
-        <span class="meta">${b.label} · ${snrText(s.snr)} · ${fmtInt(s.dist)} km</span></li>`;
+        <span class="meta">${b.label} · ${snrText(s.snr)} · ${fmtDist(s.dist)}</span></li>`;
     })
     .join('');
   list.forEach((s) => seenFeed.add(s.id));
@@ -671,7 +685,7 @@ function renderSpotCard() {
   spotCardEl.hidden = false;
   spotCardEl.innerHTML = `<div class="row"><div><div class="call">${escapeHtml(s.tx)} → ${escapeHtml(s.rx)}</div><div class="sub">${utcZ(s.t)} · ${ago(s.t)} ago<span class="pill" style="--c:${b.color}">${escapeHtml(b.label)}</span></div></div>
     <button class="x" id="spotClear" aria-label="Close spot card"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-    <dl><dt>Grids</dt><dd>${escapeHtml(s.txLoc)} → ${escapeHtml(s.rxLoc)}</dd><dt>SNR</dt><dd>${snrText(s.snr)}</dd><dt>Distance</dt><dd>${fmtInt(s.dist)} km</dd><dt>Bearing</dt><dd>${Math.round(s.az)}° (TX to RX)</dd><dt>TX power</dt><dd>${watts(s.power)} (${s.power} dBm)</dd></dl>
+    <dl><dt>Grids</dt><dd>${escapeHtml(s.txLoc)} → ${escapeHtml(s.rxLoc)}</dd><dt>SNR</dt><dd>${snrText(s.snr)}</dd><dt>Distance</dt><dd>${fmtDist(s.dist)}</dd><dt>Bearing</dt><dd>${Math.round(s.az)}° (TX to RX)</dd><dt>TX power</dt><dd>${watts(s.power)} (${s.power} dBm)</dd></dl>
     <div class="btnrow"><button data-st="${escapeHtml(s.tx)}">Show ${escapeHtml(s.tx)}</button><button data-st="${escapeHtml(s.rx)}">Show ${escapeHtml(s.rx)}</button></div>`;
   $('spotClear').addEventListener('click', () => pinSpot(null));
   spotCardEl.querySelectorAll<HTMLElement>('button[data-st]').forEach((btn) => btn.addEventListener('click', () => select(btn.dataset.st!, true)));
@@ -704,9 +718,9 @@ function renderSelection() {
   }
   const bands = [...st.bands.entries()].sort((a, b) => b[1] - a[1]);
   selEl.hidden = false;
-  selEl.innerHTML = `<div class="row"><div><div class="call">${escapeHtml(st.call)}</div><div class="sub">${escapeHtml(st.loc)} · ${st.lat.toFixed(1)}°, ${st.lon.toFixed(1)}°</div></div>
+  selEl.innerHTML = `<div class="row"><div><div class="call">${escapeHtml(st.call)}</div><div class="sub" title="${st.lat.toFixed(2)}°, ${st.lon.toFixed(2)}°">${escapeHtml(st.loc)}</div></div>
     <button class="x" id="selClear" aria-label="Clear selection"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-    <div class="stats"><div><b>${st.tx}</b><span>sent (in sample)</span></div><div><b>${st.rx}</b><span>heard (in sample)</span></div><div><b>${st.best ? fmtInt(st.best.dist) : '–'}</b><span>best km</span></div></div>
+    <div class="stats"><div><b>${st.tx}</b><span>sent (in sample)</span></div><div><b>${st.rx}</b><span>heard (in sample)</span></div><div><b>${st.best ? distParts(st.best.dist)[0] : '–'}</b><span>best ${getUnit()}</span></div></div>
     <div class="dots">${bands.map(([b]) => `<span style="--c:${bandInfo(b).color}">${bandInfo(b).label}</span>`).join('')}</div>`;
   $('selClear').addEventListener('click', () => select(null, false));
 }
@@ -723,7 +737,7 @@ let suggestions: Suggestion[] = [];
 function renderSuggest() {
   const q = sanitizeCall(searchEl.value);
   if (!q) {
-    suggestEl.hidden = true;
+    closeSuggest();
     suggestions = [];
     return;
   }
@@ -738,14 +752,21 @@ function renderSuggest() {
   suggestEl.innerHTML = suggestions
     .map((s, i) =>
       s.station
-        ? `<li role="option" data-i="${i}" class="${i === suggestIdx ? 'on' : ''}">${escapeHtml(s.call)}<small>${escapeHtml(s.station.loc)} · ${s.station.tx + s.station.rx} spots</small></li>`
-        : `<li role="option" data-i="${i}" class="remote${i === suggestIdx ? ' on' : ''}">Look up ${escapeHtml(s.call)} in the last ${escapeHtml(win().label)}<small>↵</small></li>`,
+        ? `<li role="option" id="sg${i}" aria-selected="${i === suggestIdx}" data-i="${i}" class="${i === suggestIdx ? 'on' : ''}">${escapeHtml(s.call)}<small>${escapeHtml(s.station.loc)} · ${s.station.tx + s.station.rx} spots</small></li>`
+        : `<li role="option" id="sg${i}" aria-selected="${i === suggestIdx}" data-i="${i}" class="remote${i === suggestIdx ? ' on' : ''}">Look up ${escapeHtml(s.call)} in the last ${escapeHtml(win().label)}<small>↵</small></li>`,
     )
     .join('');
   suggestEl.hidden = false;
+  searchEl.setAttribute('aria-expanded', 'true');
+  searchEl.setAttribute('aria-activedescendant', `sg${suggestIdx}`);
+}
+function closeSuggest() {
+  suggestEl.hidden = true;
+  searchEl.setAttribute('aria-expanded', 'false');
+  searchEl.removeAttribute('aria-activedescendant');
 }
 async function goToCall(call: string) {
-  suggestEl.hidden = true;
+  closeSuggest();
   searchEl.blur();
   if (view === 'balloon') {
     showToast('Callsign search works in the Explore and Station views');
@@ -766,6 +787,7 @@ async function goToCall(call: string) {
       if (ctrl.signal.aborted || epoch !== poller.epoch) return; // window changed while waiting
       if (!found.length) {
         showToast(`No spots for ${call} in the last ${w.label}`);
+        searchEl.value = '';
         return;
       }
       found.forEach((s) => extraSpots.set(s.id, s));
@@ -802,7 +824,7 @@ searchEl.addEventListener('keydown', (e) => {
     if (call) void goToCall(call);
   } else if (e.key === 'Escape') {
     searchEl.value = '';
-    suggestEl.hidden = true;
+    closeSuggest();
     searchEl.blur();
     select(null, false);
   }
@@ -815,7 +837,7 @@ suggestEl.addEventListener('mousedown', (e) => {
   searchEl.value = pick.call;
   void goToCall(pick.call);
 });
-searchEl.addEventListener('blur', () => setTimeout(() => (suggestEl.hidden = true), 120));
+searchEl.addEventListener('blur', () => setTimeout(closeSuggest, 120));
 window.addEventListener('keydown', (e) => {
   if (e.key === '/' && document.activeElement !== searchEl) {
     e.preventDefault();
@@ -835,14 +857,14 @@ function showTooltip(h: Hover, x: number, y: number) {
     const s = h.station;
     const bands = [...s.bands.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([b]) => bandInfo(b).label).join(' · ');
     tip.innerHTML = `<div class="t-call">${escapeHtml(s.call)}</div><div class="t-sub">${escapeHtml(s.loc)}</div>
-      <dl><dt>Sent (sample)</dt><dd>${s.tx} spots</dd><dt>Heard (sample)</dt><dd>${s.rx} spots</dd><dt>Bands</dt><dd>${bands}</dd>${s.best ? `<dt>Best path</dt><dd>${fmtInt(s.best.dist)} km</dd>` : ''}</dl>`;
+      <dl><dt>Sent (sample)</dt><dd>${s.tx} spots</dd><dt>Heard (sample)</dt><dd>${s.rx} spots</dd><dt>Bands</dt><dd>${bands}</dd>${s.best ? `<dt>Best path</dt><dd>${fmtDist(s.best.dist)}</dd>` : ''}</dl>`;
   } else {
     const s = globe.getSpot(h.index);
     if (!s) return;
     const b = bandInfo(s.band);
     tip.innerHTML = `<div class="t-call">${escapeHtml(s.tx)}<i>→</i>${escapeHtml(s.rx)}<span class="pill" style="--c:${b.color}">${b.label}</span></div>
       <div class="t-sub">${escapeHtml(s.txLoc)} → ${escapeHtml(s.rxLoc)} · ${ago(s.t)} ago</div>
-      <dl><dt>SNR</dt><dd>${snrText(s.snr)}</dd><dt>Distance</dt><dd>${fmtInt(s.dist)} km</dd><dt>TX power</dt><dd>${watts(s.power)} (${s.power} dBm)</dd></dl>`;
+      <dl><dt>SNR</dt><dd>${snrText(s.snr)}</dd><dt>Distance</dt><dd>${fmtDist(s.dist)}</dd><dt>Bearing</dt><dd>${Math.round(s.az)}°</dd><dt>TX power</dt><dd>${watts(s.power)} (${s.power} dBm)</dd></dl>`;
   }
   tip.hidden = false;
   const r = tip.getBoundingClientRect();
@@ -876,18 +898,41 @@ $('filterChip').addEventListener('click', () => select(null, false));
 $('retry').addEventListener('click', () => poller.retryNow());
 
 // ---- Bottom controls & dock ----
-let rotate = true;
-$('btnRotate').addEventListener('click', (e) => {
+function paintToggle(el: HTMLElement, on: boolean) {
+  el.classList.toggle('on', on);
+  el.setAttribute('aria-pressed', String(on));
+}
+paintToggle($('btnRotate'), rotate);
+$('btnRotate').addEventListener('click', () => {
   rotate = !rotate;
   globe.setAutoRotate(rotate);
-  (e.currentTarget as HTMLElement).classList.toggle('on', rotate);
+  paintToggle($('btnRotate'), rotate);
 });
 let night = true;
-$('btnNight').addEventListener('click', (e) => {
+paintToggle($('btnNight'), night);
+$('btnNight').addEventListener('click', () => {
   night = !night;
   globe.setNightShading(night);
-  (e.currentTarget as HTMLElement).classList.toggle('on', night);
+  paintToggle($('btnNight'), night);
 });
+const unitBtn = $('btnUnits');
+function paintUnit() {
+  unitBtn.textContent = getUnit();
+  unitBtn.setAttribute('aria-label', getUnit() === 'km' ? 'Distances in kilometres. Switch to miles.' : 'Distances in miles. Switch to kilometres.');
+}
+unitBtn.addEventListener('click', () => {
+  setUnit(getUnit() === 'km' ? 'mi' : 'km');
+  paintUnit();
+  if (view === 'global') {
+    renderStats();
+    renderChips();
+  } else if (view === 'station') applyStation('new', false);
+  else if (lastBalloon) applyBalloon(lastBalloon, 'new');
+  renderFeed();
+  renderSelection();
+  renderSpotCard();
+});
+paintUnit();
 $('btnReset').addEventListener('click', () => globe.resetView());
 const dockEl = $('dock');
 const mobile = window.matchMedia('(max-width: 900px)');
@@ -922,7 +967,9 @@ window.addEventListener('resize', fitGlobe);
 mobile.addEventListener('change', fitGlobe);
 paintDockTabs();
 fitGlobe();
-setTimeout(() => document.querySelector('.hint')?.classList.add('gone'), 14000);
+const hideHint = () => document.querySelector('.hint')?.classList.add('gone');
+$('globe').addEventListener('pointerdown', hideHint, { once: true });
+window.addEventListener('keydown', hideHint, { once: true });
 
 document.addEventListener('visibilitychange', () => poller.setHidden(document.hidden));
 

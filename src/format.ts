@@ -46,3 +46,35 @@ export function countTo(el: HTMLElement, to: number, format: (n: number) => stri
   };
   requestAnimationFrame(step);
 }
+
+// ---- Distance units (km or miles), remembered on this device ----
+export type Unit = 'km' | 'mi';
+const UNIT_KEY = 'skywave.unit';
+export const KM_PER_MI = 1.609344;
+let unit: Unit = 'km';
+try {
+  if (typeof localStorage !== 'undefined' && localStorage.getItem(UNIT_KEY) === 'mi') unit = 'mi';
+} catch {
+  /* storage unavailable */
+}
+export const getUnit = () => unit;
+export function setUnit(u: Unit) {
+  unit = u;
+  try {
+    localStorage.setItem(UNIT_KEY, u);
+  } catch {
+    /* not remembered */
+  }
+}
+const conv = (km: number) => (unit === 'mi' ? km / KM_PER_MI : km);
+/** "1,290 km" or "802 mi". */
+export const fmtDist = (km: number) => `${fmtInt(conv(km))} ${unit}`;
+/** Number and unit apart, for big numbers with a small unit. */
+export const distParts = (km: number): [string, string] => [fmtInt(conv(km)), unit];
+/** Speed from km/h: "122 km/h" or "76 mph". */
+export const fmtSpeed = (kmh: number) => (unit === 'mi' ? `${fmtInt(kmh / KM_PER_MI)} mph` : `${fmtInt(kmh)} km/h`);
+/** Short axis label such as "2.5k km" or "1.6k mi". */
+export function ringLabel(km: number): string {
+  const n = conv(km);
+  return `${n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : Math.round(n)} ${unit}`;
+}

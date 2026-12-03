@@ -28,6 +28,7 @@ export interface GlobeHooks {
   onHover(h: Hover, x: number, y: number): void;
   onSelect(call: string | null): void;
   onArc(index: number): void;
+  onRotateStop?(): void;
 }
 
 const arcVert = /* glsl */ `
@@ -48,6 +49,7 @@ void main() {
 const arcFrag = /* glsl */ `
 uniform float uTime;
 uniform float uHover;
+uniform float uMotion;
 varying float vT; varying vec3 vColor; varying float vBirth; varying float vAlpha;
 varying float vPhase; varying float vArc; varying float vState;
 void main() {
@@ -58,10 +60,10 @@ void main() {
   float p = 1.0 - pow(1.0 - draw, 3.0);
   if (vT > p) discard;
   float head = exp(-(p - vT) * 16.0) * (1.0 - draw) * 2.0;
-  float cyc = fract(uTime * 0.11 + vPhase);
+  float cyc = fract(uTime * 0.11 * uMotion + vPhase);
   float pulse = exp(-pow((vT - cyc) * 9.0, 2.0));
-  float a = vAlpha * (0.30 + 0.9 * pulse + head);
-  vec3 col = vColor * (1.0 + 0.6 * pulse + head);
+  float a = vAlpha * (0.30 + 0.9 * pulse * uMotion + head);
+  vec3 col = vColor * (1.0 + 0.6 * pulse * uMotion + head);
   if (abs(vArc - uHover) < 0.5) { a = 1.0; col = mix(col, vec3(1.0), 0.55); }
   a *= vState;
   gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
@@ -137,7 +139,9 @@ export class WsprGlobe {
   private births = new Map<number, number>();
   private isShown: (band: number) => boolean = () => true;
   private selected: string | null = null;
-  private rotateWanted = true;
+  /** The user asked the OS for less motion: no auto-rotate, no draw-in animation, no travelling pulses. */
+  private readonly reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  private rotateWanted = !this.reduced;
   private resumeTimer = 0;
   private pickQueued = false;
   private pointer = { x: 0, y: 0, inside: false };
@@ -166,7 +170,7 @@ export class WsprGlobe {
     camera.updateProjectionMatrix();
 
     const controls = this.globe.controls() as import('three/examples/jsm/controls/OrbitControls.js').OrbitControls;
-    controls.autoRotate = true;
+    controls.autoRotate = !this.reduced;
     controls.autoRotateSpeed = 0.35;
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
@@ -174,14 +178,21 @@ export class WsprGlobe {
     controls.maxDistance = 520;
     controls.zoomSpeed = 0.7;
     controls.rotateSpeed = 0.6;
-    controls.addEventListener('start', () => this.pauseRotate());
+    // Rotation runs only until the first touch or drag. After that it stays still unless turned back on.
+    controls.addEventListener('start', () => {
+      this.pauseRotate();
+      if (this.rotateWanted) {
+        this.rotateWanted = false;
+        this.hooks.onRotateStop?.();
+      }
+    });
     controls.addEventListener('end', () => this.scheduleResume());
 
     const scale = () => (renderer.domElement.clientHeight * renderer.getPixelRatio()) / 2 / Math.tan((camera.fov * Math.PI) / 360);
     const common = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending } as const;
     this.arcMat = new THREE.ShaderMaterial({
       ...common,
-      uniforms: { uTime: { value: 0 }, uHover: { value: -1 } },
+      uniforms: { uTime: { value: 0 }, uHover: { value: -1 }, uMotion: { value: this.reduced ? 0 : 1 } },
       vertexShader: arcVert,
       fragmentShader: arcFrag,
     });
@@ -294,7 +305,7 @@ export class WsprGlobe {
     for (const s of spots) {
       const prev = mode === 'new' ? this.births.get(s.id) : undefined;
       if (prev !== undefined) next.set(s.id, prev);
-      else next.set(s.id, mode === 'stagger' ? t + Math.random() * 1.6 : t + Math.random() * 3);
+      else next.set(s.id, this.reduced ? -100 : mode === 'stagger' ? t + Math.random() * 1.6 : t + Math.random() * 3);
     }
     // First fill of an empty globe should read as "everything arrives", not "everything is old".
     this.births = next;

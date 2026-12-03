@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { arcPoints, subsolarPoint, toCartesian } from './geo';
-import { ago, utcZ } from './format';
+import { ago, distParts, fmtDist, fmtSpeed, getUnit, ringLabel, setUnit, utcZ } from './format';
 import { bandInfo, bandStatus } from './bands';
 import { bandsSql, buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, parseStationAgg, parseStats, planSampling, sanitizeCall, stationAggSql, WINDOWS } from './sql';
 
@@ -136,5 +136,21 @@ describe('band table', () => {
     expect(new Set(colors).size).toBe(4);
     expect(colors).not.toContain(bandInfo(0).color);
     expect(colors).not.toContain('#e2e8f0');
+  });
+});
+
+describe('distance units', () => {
+  it('converts km to miles and back without leaking state', () => {
+    expect(getUnit()).toBe('km');
+    expect(fmtDist(1290)).toBe('1,290 km');
+    expect(ringLabel(2500)).toBe('2.5k km');
+    setUnit('mi');
+    expect(fmtDist(1609.344)).toBe('1,000 mi');
+    expect(distParts(100)).toEqual(['62', 'mi']);
+    expect(fmtSpeed(160.9344)).toBe('100 mph');
+    expect(ringLabel(5000)).toBe('3.1k mi');
+    expect(ringLabel(500)).toBe('311 mi');
+    setUnit('km');
+    expect(fmtSpeed(122)).toBe('122 km/h');
   });
 });
