@@ -8,6 +8,8 @@ import {
   planSampling,
   sanitizeCall,
   seriesSql,
+  STATION_LIMIT,
+  stationWindowById,
   toSpot,
   windowById,
   type TimeWindow,
@@ -34,6 +36,12 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 function windowParam(q: URLSearchParams): TimeWindow {
   const w = windowById(q.get('window') ?? '1h');
   if (!w) throw new BadRequest('Unknown window. Use 15m, 1h, 6h or 24h.');
+  return w;
+}
+
+function stationWindowParam(q: URLSearchParams): TimeWindow {
+  const w = stationWindowById(q.get('window') ?? '24h');
+  if (!w) throw new BadRequest('Unknown window. Use 6h, 24h or 7d.');
   return w;
 }
 
@@ -112,10 +120,20 @@ export function createApp(opts: AppOptions) {
     },
   });
 
+  const station = run<{ call: string; w: TimeWindow }>({
+    parse: (q) => ({ call: callParam(q), w: stationWindowParam(q) }),
+    key: (p) => `station:${p.call}:${p.w.id}`,
+    expiry: (p) => (t) => cycleExpiry(t, p.w.cycles),
+    async load(p) {
+      return (await upstream(callSpotsSql(p.call, p.w.minutes, STATION_LIMIT))).data.map(toSpot).filter((s) => KNOWN_BANDS.has(s.band));
+    },
+  });
+
   const routes: Record<string, { handle: (q: URLSearchParams) => Promise<{ value: unknown; status: string; age: number }> }> = {
     '/api/stats': stats,
     '/api/spots': spots,
     '/api/call': call,
+    '/api/station': station,
   };
 
   async function handle(req: Request, ip: string): Promise<Response> {

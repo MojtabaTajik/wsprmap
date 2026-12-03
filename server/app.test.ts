@@ -130,6 +130,16 @@ describe('app', () => {
     expect(cold.status).toBe(503);
     expect(cold.headers.get('retry-after')).toBe('90');
   });
+  it('serves station spots over the longer windows only', async () => {
+    const u = upstreamMock();
+    const app = createApp({ upstream: u.fn });
+    const r = await get(app, '/api/station?call=k1abc&window=7d');
+    expect(r.status).toBe(200);
+    expect(u.sqls[0]).toContain("tx_sign = 'K1ABC'");
+    expect(u.sqls[0]).toContain('INTERVAL 10080 MINUTE');
+    expect(u.sqls[0]).toContain('LIMIT 3000');
+    expect((await get(app, '/api/station?call=k1abc&window=15m')).status).toBe(400);
+  });
   it('rate limits per IP', async () => {
     const app = createApp({ upstream: upstreamMock().fn, rateLimit: { max: 2, windowMs: 60000 } });
     expect((await get(app, '/api/stats?window=15m', 'a')).status).toBe(200);

@@ -1,7 +1,7 @@
 import Globe, { type GlobeInstance } from 'globe.gl';
 import * as THREE from 'three';
 import { bandInfo, hexToRgb } from './bands';
-import { arcPoints, GLOBE_RADIUS, subsolarPoint, toCartesian } from './geo';
+import { arcPoints, circlePoints, GLOBE_RADIUS, subsolarPoint, toCartesian } from './geo';
 import { makeEarthMaterial, makeEarthTexture } from './earth';
 import type { Spot } from './api';
 
@@ -127,6 +127,7 @@ export class WsprGlobe {
   private arcMesh: THREE.LineSegments | null = null;
   private stationPts: THREE.Points | null = null;
   private pingPts: THREE.Points | null = null;
+  private rings: THREE.Group | null = null;
 
   private spots: Spot[] = [];
   private stations = new Map<string, Station>();
@@ -440,10 +441,13 @@ export class WsprGlobe {
     const ping = this.pingPts.geometry.getAttribute('aState') as THREE.BufferAttribute;
     const touched = new Map<string, boolean>(); // station -> has a visible arc, and is it in focus
     const sel = this.selected;
+    // Many highlighted arcs add up to white, so ease the boost off when a station has a lot of them.
+    const involved = sel ? this.spots.reduce((n, s) => n + (s.tx === sel || s.rx === sel ? 1 : 0), 0) : 0;
+    const boost = involved > 300 ? 0.75 : involved > 80 ? 1 : 1.8;
     this.spots.forEach((s, i) => {
       let v = 1;
       if (!this.isShown(s.band)) v = 0;
-      else if (sel) v = s.tx === sel || s.rx === sel ? 1.8 : DIM;
+      else if (sel) v = s.tx === sel || s.rx === sel ? boost : DIM;
       st.array.fill(v, i * V, (i + 1) * V);
       ping.array[i] = v;
       if (v > 0) {
@@ -463,6 +467,29 @@ export class WsprGlobe {
       ps.array[i++] = t === undefined ? 0 : sel ? (t ? 1 : 0.05) : 0.85;
     }
     ps.needsUpdate = true;
+  }
+
+  /** Distance rings around a station (My station mode). Pass null to clear. */
+  setRings(center: { lat: number; lon: number } | null, radiiKm: number[]) {
+    const scene = this.globe.scene();
+    if (this.rings) {
+      scene.remove(this.rings);
+      this.rings.children.forEach((c) => {
+        (c as THREE.LineLoop).geometry.dispose();
+        ((c as THREE.LineLoop).material as THREE.Material).dispose();
+      });
+      this.rings = null;
+    }
+    if (!center) return;
+    const group = new THREE.Group();
+    radiiKm.forEach((km, i) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(circlePoints(center.lat, center.lon, km), 3));
+      const m = new THREE.LineBasicMaterial({ color: 0x8fb0ff, transparent: true, opacity: 0.16 + 0.05 * (i % 2), depthWrite: false });
+      group.add(new THREE.LineLoop(g, m));
+    });
+    this.rings = group;
+    scene.add(group);
   }
 
   // ---- Camera ----

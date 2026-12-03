@@ -68,12 +68,12 @@ describe('Poller', () => {
     poller.start();
     await answerAll();
     expect(hooks.success).toHaveBeenCalledTimes(1);
-    expect(hooks.success.mock.calls[0][2]).toBe('stagger');
+    expect(hooks.success.mock.calls[0][1]).toBe('stagger');
     expect(poller.nextAt).toBe(Date.parse('2026-12-03T20:02:30Z'));
     await vi.advanceTimersByTimeAsync(150_000);
     await answerAll();
     expect(hooks.success).toHaveBeenCalledTimes(2);
-    expect(hooks.success.mock.calls[1][2]).toBe('new');
+    expect(hooks.success.mock.calls[1][1]).toBe('new');
   });
 
   it('on 429: fails once, cancels the sibling query, does not retry inside query(), then recovers', async () => {
@@ -107,7 +107,7 @@ describe('Poller', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     await answerAll();
     expect(hooks.success).toHaveBeenCalledTimes(2);
-    expect(hooks.success.mock.calls[1][2]).toBe('new');
+    expect(hooks.success.mock.calls[1][1]).toBe('new');
   });
 
   it('a window switch during an in-flight request aborts it and only the new window is applied', async () => {
@@ -135,7 +135,7 @@ describe('Poller', () => {
     expect(calls.length).toBe(n); // no restart
     expect(calls.slice(n - 2).some((c) => c.signal.aborted)).toBe(false); // window request untouched
     await answerAll();
-    expect(hooks.success.mock.calls.at(-1)![2]).toBe('stagger');
+    expect(hooks.success.mock.calls.at(-1)![1]).toBe('stagger');
   });
 
   it('a hidden tab stops polling and resumes (once) when shown', async () => {

@@ -82,3 +82,18 @@ export function subsolarPoint(date: Date): { lat: number; lon: number } {
   lon = ((((lon + 180) % 360) + 360) % 360) - 180;
   return { lat: decl, lon };
 }
+
+/** Points of a small circle of `distKm` radius around a centre, as xyz just above the surface. */
+export function circlePoints(lat: number, lon: number, distKm: number, n = 128, alt = 1.002): Float32Array {
+  const ang = distKm / 6371;
+  const la = lat * D2R;
+  const lo = lon * D2R;
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const brg = (i / n) * Math.PI * 2;
+    const lat2 = Math.asin(Math.sin(la) * Math.cos(ang) + Math.cos(la) * Math.sin(ang) * Math.cos(brg));
+    const lon2 = lo + Math.atan2(Math.sin(brg) * Math.sin(ang) * Math.cos(la), Math.cos(ang) - Math.sin(la) * Math.sin(lat2));
+    out.set(toCartesian(lat2 / D2R, lon2 / D2R, GLOBE_RADIUS * alt), i * 3);
+  }
+  return out;
+}

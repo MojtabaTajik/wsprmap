@@ -1,14 +1,27 @@
 import { fetchSpots, fetchStats, WINDOWS, ApiError, type Spot, type TimeWindow, type WindowStats } from './api';
 
+export interface GlobalData {
+  kind: 'global';
+  stats: WindowStats;
+  spots: Spot[];
+}
+
+export type Loader<T> = (win: TimeWindow, signal: AbortSignal) => Promise<T>;
+
+export const loadGlobal: Loader<GlobalData> = async (win, signal) => {
+  const stats = await fetchStats(win, signal);
+  return { kind: 'global', stats, spots: await fetchSpots(win, stats.bands, signal) };
+};
+
 const CYCLE_MS = 120000;
 const POLL_OFFSET_MS = 30000; // spots land a little after their 2-minute slot ends
 const RETRY_BASE_MS = 15000;
 const RETRY_MAX_MS = 120000;
 
-export interface PollerHooks {
+export interface PollerHooks<T> {
   /** A full (window) load started: show the blocking overlay. */
   loading(): void;
-  success(stats: WindowStats, spots: Spot[], mode: 'stagger' | 'new'): void;
+  success(data: T, mode: 'stagger' | 'new'): void;
   /** `blocking` is true when the current window has no data yet. */
   failure(err: unknown, blocking: boolean): void;
   /** Any state the live pill shows changed. */
@@ -19,7 +32,7 @@ export interface PollerHooks {
  * Owns the fetch loop: one request in flight, polling aligned to WSPR cycles,
  * backoff on failure, and no timers while paused or while the tab is hidden.
  */
-export class Poller {
+export class Poller<T = GlobalData> {
   win: TimeWindow = WINDOWS[0];
   live = true;
   hidden = false;
@@ -34,7 +47,19 @@ export class Poller {
   private gen = 0;
   private ctrl: AbortController | null = null;
 
-  constructor(private hooks: PollerHooks) {}
+  constructor(
+    private hooks: PollerHooks<T>,
+    private loader: Loader<T> = loadGlobal as unknown as Loader<T>,
+  ) {}
+
+  /** Switch what is loaded (and for which window) and load it fresh. */
+  configure(loader: Loader<T>, win: TimeWindow) {
+    this.loader = loader;
+    this.win = win;
+    this.epoch++;
+    this.needsFull = true;
+    void this.refresh();
+  }
 
   /** Begin loading, unless the tab is hidden (it then starts when shown). */
   start() {
@@ -60,6 +85,16 @@ export class Poller {
     this.hidden = on;
     if (on) clearTimeout(this.timer);
     else this.resume();
+  }
+
+  /** Cancel everything: no request, no timer. Used when a view has nothing to load. */
+  stop() {
+    this.gen++;
+    this.ctrl?.abort();
+    clearTimeout(this.timer);
+    this.busy = false;
+    this.failures = 0;
+    this.hooks.change();
   }
 
   retryNow() {
@@ -95,14 +130,12 @@ export class Poller {
     if (full) this.hooks.loading();
     this.hooks.change();
     try {
-      const stats = await fetchStats(win, signal);
-      if (mine !== this.gen) return;
-      const spots = await fetchSpots(win, stats.bands, signal);
+      const data = await this.loader(win, signal);
       if (mine !== this.gen) return;
       this.needsFull = false;
       this.failures = 0;
       this.hasData = true;
-      this.hooks.success(stats, spots, full ? 'stagger' : 'new');
+      this.hooks.success(data, full ? 'stagger' : 'new');
       this.schedule();
     } catch (err) {
       if (mine !== this.gen || signal.aborted) return;

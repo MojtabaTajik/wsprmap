@@ -7,6 +7,7 @@ import {
   bandsSql,
   buildSpotsSql,
   callSpotsSql,
+  STATION_LIMIT,
   parseStats,
   planSampling,
   sanitizeCall,
@@ -75,5 +76,15 @@ export async function fetchCallSpots(call: string, win: TimeWindow, signal?: Abo
   const spots = usingProxy
     ? await proxyGet<Spot[]>('/api/call', { call: c, window: win.id }, signal)
     : (await query(callSpotsSql(c, win.minutes), signal)).data.map(toSpot);
+  return spots.filter((s) => KNOWN_BANDS.has(s.band));
+}
+
+/** Every spot (capped) of one station over a station window. Used by My station. */
+export async function fetchStationSpots(call: string, win: TimeWindow, signal?: AbortSignal): Promise<Spot[]> {
+  const c = sanitizeCall(call);
+  if (!c) return [];
+  const spots = usingProxy
+    ? await proxyGet<Spot[]>('/api/station', { call: c, window: win.id }, signal)
+    : (await query(callSpotsSql(c, win.minutes, STATION_LIMIT), signal)).data.map(toSpot);
   return spots.filter((s) => KNOWN_BANDS.has(s.band));
 }

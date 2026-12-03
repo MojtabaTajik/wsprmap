@@ -1,12 +1,14 @@
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import './style.css';
-import { ApiError, fetchCallSpots, sanitizeCall, WINDOWS, type Spot, type WindowStats } from './api';
+import { ApiError, fetchCallSpots, fetchStationSpots, sanitizeCall, WINDOWS, type Spot, type TimeWindow, type WindowStats } from './api';
+import { isPlausibleCall, STATION_WINDOWS } from './sql';
 import { BANDS, bandInfo } from './bands';
 import { MAX_ARCS } from './config';
 import { ago, countTo, escapeHtml, fmtCompact, fmtInt, snrText, utcClock, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
-import { Poller } from './poller';
+import { loadGlobal, Poller, type GlobalData } from './poller';
+import { filterByDirection, loadCall, otherEnd, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, type Direction } from './station';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -28,52 +30,101 @@ const globe = new WsprGlobe($('globe'), {
   onSelect: (call) => select(call, false),
 });
 
-const poller = new Poller({
-  loading() {
-    const w = poller.win;
-    showOverlay('Tuning in', `Reading the last ${w.label} of spots from WSPR.live`);
-    $('panelExplore').classList.add('loading');
-    $('feed').classList.add('skeleton');
-    $('feed').innerHTML = '<li></li>'.repeat(7);
-  },
-  success(s, fetched, mode) {
-    stats = s;
-    baseSpots = fetched;
-    $('panelExplore').classList.remove('loading');
-    $('feed').classList.remove('skeleton');
-    $('toast').hidden = true;
-    applyData(mode);
-    hideOverlay();
-  },
-  failure(err, blocking) {
-    const msg = err instanceof ApiError ? err.message : 'Something went wrong loading spots';
-    if (blocking) {
-      showOverlay(msg, 'The public server can be busy. We will try again automatically.', true);
-      $('feed').classList.remove('skeleton');
-    } else showToast(`${msg}. Showing the last data.`);
-  },
-  change: paintLive,
+interface StationData {
+  kind: 'station';
+  call: string;
+  spots: Spot[];
+}
+type Loaded = GlobalData | StationData;
+type View = 'global' | 'station';
+
+let view: View = 'global';
+let myCall = '';
+{
+  const saved = sanitizeCall(loadCall());
+  if (isPlausibleCall(saved)) myCall = saved;
+}
+let stationSpots: Spot[] = [];
+let dir: Direction = 'both';
+let stationWin: TimeWindow = STATION_WINDOWS[1];
+const globalWin = WINDOWS[0];
+
+const loadStation = (call: string) => async (w: TimeWindow, signal: AbortSignal): Promise<Loaded> => ({
+  kind: 'station',
+  call,
+  spots: await fetchStationSpots(call, w, signal),
 });
+
+const poller = new Poller<Loaded>(
+  {
+    loading() {
+      showOverlay('Tuning in', view === 'station' ? `Reading the last ${poller.win.label} of ${myCall} from WSPR.live` : `Reading the last ${poller.win.label} of spots from WSPR.live`);
+      $('panelExplore').classList.add('loading');
+      $('feed').classList.add('skeleton');
+      $('feed').innerHTML = '<li></li>'.repeat(7);
+    },
+    success(data, mode) {
+      if (data.kind === 'global' ? view !== 'global' : view !== 'station' || data.call !== myCall) return; // stale for the current view
+      $('panelExplore').classList.remove('loading');
+      $('feed').classList.remove('skeleton');
+      $('toast').hidden = true;
+      if (data.kind === 'global') {
+        stats = data.stats;
+        baseSpots = data.spots;
+        applyData(mode);
+      } else {
+        stationSpots = data.spots;
+        applyStation(mode, mode === 'stagger');
+      }
+      hideOverlay();
+    },
+    failure(err, blocking) {
+      const msg = err instanceof ApiError ? err.message : 'Something went wrong loading spots';
+      if (blocking) {
+        showOverlay(msg, 'The public server can be busy. We will try again automatically.', true);
+        $('feed').classList.remove('skeleton');
+      } else showToast(`${msg}. Showing the last data.`);
+    },
+    change: paintLive,
+  },
+  loadGlobal as never,
+);
 const win = () => poller.win;
 
-// ---- Windows control ----
-const winEl = $('windows');
-winEl.innerHTML = '<span class="thumb"></span>' + WINDOWS.map((w) => `<button role="tab" data-win="${w.id}">${w.label}</button>`).join('');
-function paintWindow() {
-  const i = WINDOWS.indexOf(win());
-  (winEl.querySelector('.thumb') as HTMLElement).style.transform = `translateX(${i * 100}%)`;
-  winEl.querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === i));
+// ---- Segmented controls ----
+function buildSeg(el: HTMLElement, items: TimeWindow[], onPick: (w: TimeWindow) => void) {
+  el.innerHTML = '<span class="thumb"></span>' + items.map((w) => `<button role="tab" data-win="${w.id}">${w.label}</button>`).join('');
+  el.addEventListener('click', (e) => {
+    const w = items.find((x) => x.id === (e.target as HTMLElement).closest('button')?.dataset.win);
+    if (w) onPick(w);
+  });
 }
-winEl.addEventListener('click', (e) => {
-  const id = (e.target as HTMLElement).closest('button')?.dataset.win;
-  const w = WINDOWS.find((x) => x.id === id);
-  if (!w || w === win()) return;
+function paintSeg(el: HTMLElement, index: number) {
+  (el.querySelector('.thumb') as HTMLElement).style.transform = `translateX(${index * 100}%)`;
+  el.querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === index));
+}
+const winEl = $('windows');
+buildSeg(winEl, WINDOWS, (w) => {
+  if (w === poller.win || view !== 'global') return;
   lookupCtrl?.abort();
   extraSpots.clear();
   poller.setWindow(w);
-  paintWindow();
+  paintSeg(winEl, WINDOWS.indexOf(w));
 });
-paintWindow();
+paintSeg(winEl, 0);
+const stationWinEl = $('stationWindows');
+buildSeg(stationWinEl, STATION_WINDOWS, (w) => {
+  if (w === poller.win || view !== 'station') return;
+  stationWin = w;
+  poller.setWindow(w);
+  paintSeg(stationWinEl, STATION_WINDOWS.indexOf(w));
+});
+paintSeg(stationWinEl, STATION_WINDOWS.indexOf(stationWin));
+const modesEl = $('modes');
+modesEl.addEventListener('click', (e) => {
+  const v = (e.target as HTMLElement).closest('button')?.dataset.mode as View | undefined;
+  if (v && v !== view) setView(v);
+});
 
 // ---- Live pill ----
 const liveBtn = $('live');
@@ -109,6 +160,160 @@ function applyData(mode: 'stagger' | 'new') {
   renderChips();
   renderFeed();
   renderSelection();
+}
+
+// ---- My station ----
+const viewExplore = $('viewExplore');
+const viewStation = $('viewStation');
+const callForm = $<HTMLFormElement>('callForm');
+const callInput = $<HTMLInputElement>('callInput');
+
+function setView(v: View) {
+  view = v;
+  lookupCtrl?.abort();
+  extraSpots.clear();
+  paintSeg(modesEl, v === 'global' ? 0 : 1);
+  modesEl.querySelectorAll('button').forEach((b) => b.classList.toggle('on', (b as HTMLElement).dataset.mode === v));
+  viewExplore.hidden = v !== 'global';
+  viewStation.hidden = v !== 'station';
+  globe.setRings(null, []);
+  select(null, false);
+  if (v === 'global') {
+    globe.setBandFilter(bandShown);
+    poller.configure(loadGlobal as never, globalWin);
+    paintSeg(winEl, WINDOWS.indexOf(globalWin));
+  } else {
+    globe.setBandFilter(() => true);
+    if (myCall) startStation();
+    else showCallForm();
+  }
+}
+
+function showCallForm(error = '') {
+  poller.stop();
+  stationSpots = [];
+  spots = [];
+  globe.setRings(null, []);
+  globe.setSpots([], 'new');
+  renderFeed();
+  hideOverlay();
+  callForm.hidden = false;
+  $('stationView').hidden = true;
+  callInput.value = myCall;
+  const err = $('callError');
+  err.hidden = !error;
+  err.textContent = error;
+  setTimeout(() => callInput.focus(), 50);
+}
+
+function startStation() {
+  callForm.hidden = true;
+  $('stationView').hidden = false;
+  $('myCall').textContent = myCall;
+  $('myLoc').textContent = '';
+  $('stationStats').innerHTML = '';
+  poller.configure(loadStation(myCall) as never, stationWin);
+}
+
+callForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const c = sanitizeCall(callInput.value);
+  if (!isPlausibleCall(c)) {
+    const err = $('callError');
+    err.hidden = false;
+    err.textContent = 'Enter a valid callsign: 3 to 12 letters and digits, with at least one of each.';
+    return;
+  }
+  myCall = c;
+  saveCall(c);
+  startStation();
+});
+$('changeCall').addEventListener('click', () => showCallForm());
+$('dirSeg').addEventListener('click', (e) => {
+  const d = (e.target as HTMLElement).closest('button')?.dataset.dir as Direction | undefined;
+  if (!d || d === dir) return;
+  dir = d;
+  applyStation('stagger', false);
+});
+
+function applyStation(mode: 'stagger' | 'new', refocus: boolean) {
+  const call = myCall;
+  const list = filterByDirection(stationSpots, call, dir).sort((a, b) => b.t - a.t).slice(0, MAX_ARCS);
+  spots = list;
+  globe.setSpots(list, mode);
+  selected = globe.getStation(call) ? call : null;
+  globe.setSelected(selected);
+  const pos = ownPosition(stationSpots, call);
+  const summary = summarize(list, call);
+  const maxDist = summary.best?.dist ?? 0;
+  const rings = ringDistances(maxDist);
+  globe.setRings(pos, pos && maxDist ? rings : []);
+  if (pos && refocus) globe.focus(pos.lat, pos.lon, 1.9);
+  $('myLoc').textContent = pos ? `${pos.loc} · ${pos.lat.toFixed(1)}°, ${pos.lon.toFixed(1)}°` : 'No spots in this window';
+  paintSeg($('dirSeg'), ['both', 'heardMe', 'iHeard'].indexOf(dir));
+  paintSeg(stationWinEl, STATION_WINDOWS.indexOf(poller.win));
+  renderStationStats(summary, call);
+  renderPolar(list, call, rings);
+  renderFeed();
+  renderSelection();
+}
+
+function renderStationStats(s: ReturnType<typeof summarize>, call: string) {
+  const dx = s.best;
+  const last = s.lastHeard;
+  $('stationStats').innerHTML = `
+    <div><div class="label">Spots</div><div class="mini">${fmtInt(s.spots)}</div><div class="sub">${stationSpots.length >= 3000 ? 'latest 3,000' : ' '}</div></div>
+    <div><div class="label">Stations</div><div class="mini">${fmtInt(s.unique)}</div><div class="sub"> </div></div>
+    <div><div class="label">Best DX</div><div class="mini">${dx ? `${fmtInt(dx.dist)}<small>km</small>` : '–'}</div><div class="sub">${dx ? escapeHtml(otherEnd(dx, call)) : ' '}</div></div>
+    <div><div class="label">Last heard</div><div class="mini">${last ? `${ago(last.t)}<small>ago</small>` : '–'}</div><div class="sub">${last ? escapeHtml(otherEnd(last, call)) : ' '}</div></div>`;
+  $('stationBands').innerHTML = s.bands.map((b) => `<span style="--c:${bandInfo(b.band).color}">${bandInfo(b.band).label} ${fmtCompact(b.count)}</span>`).join('');
+}
+
+function renderPolar(list: Spot[], call: string, rings: number[]) {
+  const svg = $('polar');
+  const pts = polarPoints(list, call);
+  if (!pts.length) {
+    svg.innerHTML = '<text x="140" y="144" text-anchor="middle">No paths to plot yet</text>';
+    $('polarNote').textContent = '';
+    return;
+  }
+  const cx = 140;
+  const cy = 140;
+  const R = 112;
+  const maxKm = rings[rings.length - 1] || 1000;
+  const counts = sectorCounts(pts, 16);
+  const peak = Math.max(...counts, 1);
+  const w = 360 / 16;
+  const wedges = counts
+    .map((n, i) => {
+      if (!n) return '';
+      const [x1, y1] = polarXY(i * w - w / 2, maxKm, maxKm, R, cx, cy);
+      const [x2, y2] = polarXY(i * w + w / 2, maxKm, maxKm, R, cx, cy);
+      return `<path class="wedge" d="M${cx},${cy} L${x1.toFixed(1)},${y1.toFixed(1)} A${R},${R} 0 0 1 ${x2.toFixed(1)},${y2.toFixed(1)} Z" opacity="${(0.04 + 0.32 * (n / peak)).toFixed(3)}"/>`;
+    })
+    .join('');
+  const ringEls = rings
+    .map((km) => {
+      const r = polarRadius(km, maxKm, R);
+      return `<circle class="ring" cx="${cx}" cy="${cy}" r="${r.toFixed(1)}"/><text x="${cx + 3}" y="${(cy - r - 2).toFixed(1)}">${km >= 1000 ? `${km / 1000}k` : km} km</text>`;
+    })
+    .join('');
+  const dots = pts
+    .slice(0, 1500)
+    .map((p) => {
+      const [x, y] = polarXY(p.bearing, p.dist, maxKm, R, cx, cy);
+      const c = bandInfo(p.band).color;
+      const r = (1.6 + Math.min(1.6, Math.max(0, (p.snr + 28) / 20))).toFixed(1);
+      return p.heardMe
+        ? `<circle class="dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${c}" opacity=".85"/>`
+        : `<circle class="dot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="none" stroke="${c}" stroke-width="1.2" opacity=".9"/>`;
+    })
+    .join('');
+  svg.innerHTML = `${wedges}<line class="axis" x1="${cx}" y1="${cy - R}" x2="${cx}" y2="${cy + R}"/><line class="axis" x1="${cx - R}" y1="${cy}" x2="${cx + R}" y2="${cy}"/>${ringEls}${dots}
+    <text class="card" x="${cx}" y="${cy - R - 8}" text-anchor="middle">N</text><text class="card" x="${cx + R + 9}" y="${cy + 3}" text-anchor="middle">E</text>
+    <text class="card" x="${cx}" y="${cy + R + 15}" text-anchor="middle">S</text><text class="card" x="${cx - R - 9}" y="${cy + 3}" text-anchor="middle">W</text>
+    <circle cx="${cx}" cy="${cy}" r="2.6" fill="#fff"/>`;
+  $('polarNote').textContent = dir === 'both' ? 'filled: heard me · ring: I heard' : dir === 'heardMe' ? 'who heard me' : 'who I heard';
 }
 
 // ---- Stats ----
@@ -190,7 +395,15 @@ function feedSpots(): Spot[] {
 function renderFeed() {
   const list = feedSpots();
   if (!list.length) {
-    feedEl.innerHTML = `<li class="empty" style="display:block;cursor:default"><b>${poller.hasData ? 'No spots to show' : 'Waiting for spots'}</b>${poller.hasData ? 'Nothing matches the current band filter or station. Try showing all bands.' : 'Spots will appear here as soon as they arrive.'}</li>`;
+    const hint =
+      view === 'station'
+        ? myCall
+          ? 'No spots in this direction and window. Try Both, or a longer window.'
+          : 'Enter your callsign to see your own spots.'
+        : poller.hasData
+          ? 'Nothing matches the current band filter or station. Try showing all bands.'
+          : 'Spots will appear here as soon as they arrive.';
+    feedEl.innerHTML = `<li class="empty" style="display:block;cursor:default"><b>${poller.hasData || view === 'station' ? 'No spots to show' : 'Waiting for spots'}</b>${hint}</li>`;
     return;
   }
   const first = seenFeed.size === 0;
@@ -240,7 +453,7 @@ function select(call: string | null, fly: boolean) {
 const selEl = $('selection');
 function renderSelection() {
   const st = selected ? globe.getStation(selected) : undefined;
-  if (!st) {
+  if (!st || (view === 'station' && st.call === myCall)) {
     selEl.hidden = true;
     return;
   }
@@ -289,6 +502,10 @@ function renderSuggest() {
 async function goToCall(call: string) {
   suggestEl.hidden = true;
   searchEl.blur();
+  if (view === 'station' && !globe.getStation(call)) {
+    showToast(`${call} is not among your spots for this window`);
+    return;
+  }
   if (!globe.getStation(call)) {
     lookupCtrl?.abort();
     const ctrl = (lookupCtrl = new AbortController());

@@ -19,6 +19,19 @@ export const WINDOWS: TimeWindow[] = [
   { id: '24h', label: '24h', minutes: 1440, bucket: 120, cycles: 3 },
 ];
 
+/** Windows for single-station views. Longer than the live ones because one callsign is a small slice. */
+export const STATION_WINDOWS: TimeWindow[] = [
+  WINDOWS[2],
+  WINDOWS[3],
+  { id: '7d', label: '7d', minutes: 10080, bucket: 720, cycles: 5 },
+];
+
+export function stationWindowById(id: string | null): TimeWindow | undefined {
+  return STATION_WINDOWS.find((w) => w.id === id);
+}
+
+export const STATION_LIMIT = 3000;
+
 export function windowById(id: string | null): TimeWindow | undefined {
   return WINDOWS.find((w) => w.id === id);
 }
