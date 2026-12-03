@@ -1,21 +1,45 @@
-# WSPR Map: live WSPR on a 3D globe
+# WSPR Map
 
-Live at <https://wsprmap.com>.
+Live worldwide [WSPR](https://wsprnet.org) radio propagation on an interactive 3D globe.
 
-A frontend-only web app that shows live worldwide [WSPR](https://wsprnet.org) spots as animated
-great-circle arcs on an interactive globe, with a real-time day/night terminator.
-Data comes straight from the public [WSPR.live](https://wspr.live) ClickHouse API (CORS enabled, no key).
+**Live: <https://wsprmap.com>** (not deployed yet; the link will work once it is.)
 
-## Run
+![WSPR Map: arcs for one hour of WSPR spots on the globe](public/og.png)
+
+Each arc is one report: a low-power beacon was decoded by a receiver somewhere else in a 2-minute cycle. Colour is the band,
+brightness is signal strength, and the shaded half of the globe is night. Features: live Explore view, My station,
+Path explorer, space weather strip and a pico balloon tracker (details below).
+
+## Quick start
 
 ```sh
 npm install
-npm run dev      # http://localhost:5173
+npm run dev      # http://localhost:5173, the browser queries WSPR.live directly
+npm test         # unit tests
 npm run build    # type-check + production build into dist/
-npm test         # unit tests (sampling, geometry, sun position)
+npm run dev:full # optional: also start the cache proxy on :8787 and use it
 ```
 
-## Cache proxy (optional)
+Node 20 or newer.
+
+## Architecture
+
+```
+browser (Vite + TypeScript + globe.gl/three.js)
+   |  direct mode: SQL built in the browser           proxy mode: typed requests
+   v                                                          v
+WSPR.live (ClickHouse over HTTP)  <----------  optional Node cache proxy (server/)
+```
+
+- **Client only (default).** The browser builds its own queries and talks to WSPR.live and NOAA SWPC. Nothing else is needed to run it.
+- **Cache proxy (optional, for a public deployment).** It exists so many visitors share a few upstream queries instead of each sending their own.
+  It exposes typed endpoints, not SQL: every query is built on the server from whitelisted windows and sanitized callsigns.
+  It caches by WSPR cycle, coalesces identical requests, serves stale data on upstream errors, keeps separate upstream budgets
+  for the shared feeds and for user lookups, caps what one client can cause, and backs off for 10 minutes at most after a 429.
+  It also serves the built client with a Content-Security-Policy and security headers.
+- `src/sql.ts` and `src/balloon.ts` are shared by both modes, so the browser and the server run the same query and decode code.
+
+## Deploy and the cache proxy (optional)
 
 `server/` is a small Node server (no framework; `npm start` compiles it to `dist-server/index.js` with esbuild and runs that) that sits between visitors and WSPR.live.
 It is not a SQL passthrough: it exposes typed endpoints (`/api/stats`, `/api/spots`, `/api/call`, `/api/station`, `/api/stationagg`, `/api/activity`, `/api/path`, `/api/balloon`) and builds
@@ -29,9 +53,11 @@ Protection of the proxy and of WSPR.live:
   `X-Forwarded-For`. The address used is that many entries from the RIGHT, because everything to the left is client-controlled.
   Without `TRUST_PROXY` the header is ignored. IPv6 clients are limited by their /64.
 - Limits: 120 requests/min per client overall; `/api/call`, `/api/station` and `/api/stationagg` share a stricter 20/min;
-  `/api/path` and `/api/balloon` have 10/min. All cache misses together may make 30 upstream calls/min (a burst of 40 is allowed);
-  beyond that the answer is `503` with `Retry-After`, or stale data when there is some.
-- When WSPR.live answers 429 the server stops calling it for the time it asked (60 s if it did not say) and serves stale data or `503`.
+  `/api/path` and `/api/balloon` have 10/min. One client may cause 7 cache misses per minute (hits are free); beyond that it gets `429`.
+  Upstream calls have two budgets: the shared feeds (`/api/stats`, `/api/spots`, `/api/activity`: 12/min, burst 24) and user lookups
+  (30/min, burst 40), so a client that spends the lookup budget cannot starve the feeds. When a budget is spent the answer is `503`
+  with `Retry-After`, or stale data when there is some. The server does not retry failed upstream queries.
+- When WSPR.live answers 429 the server stops calling it for the time it asked (60 s if it did not say, at most 10 min) and serves stale data or `503`.
 - Heavy queries (`/api/path`, `/api/balloon`) run 2 at a time with at most 10 waiting; a waiter gives up with `503` after 15 s.
   An upstream query is aborted when the last client waiting for it disconnects. A failing key is remembered for 15 s.
 - The cache holds serialized responses, at most 96 MB, evicting the least recently used. Entries expire 15 s before the browser polls
@@ -141,8 +167,26 @@ src/format.ts    number, time and unit formatting
 server/app.ts    proxy routes: stats, spots, call, station, stationagg, activity, path, balloon
 ```
 
-## Known limits
+## Data credits
 
-- Arcs are a sample of the window (about 3.5k of up to millions). Counts and stats are exact.
-- Lines are 1 px wide (WebGL limit); brightness and glow carry the emphasis.
-- The server is shared and free: on 429/5xx the app retries with backoff and keeps the last data.
+- Spots: [WSPR.live](https://wspr.live), a public ClickHouse mirror of the [WSPRnet](https://wsprnet.org) database. Spots are reported by volunteer stations.
+- Space weather (solar flux and Kp): [NOAA Space Weather Prediction Center](https://www.swpc.noaa.gov/).
+- Balloon telemetry decoding follows the [QRP Labs U4B](https://qrp-labs.com/u4b) and [Traquito](https://traquito.github.io/pro/telemetry/) "Basic Telemetry" descriptions.
+- Country outlines: [world-atlas](https://github.com/topojson/world-atlas) (Natural Earth).
+
+## Limitations
+
+- The globe draws a sample of the spots (about 3,500, an even sample per band). Totals and the band table are exact.
+- The station view's globe, feed and polar plot use the latest 3,000 spots; its totals are exact.
+- Balloon tracking needs the callsign and band, not a channel number, and does not decode extended telemetry. A callsign that is not a balloon can match another flight by chance; the card then shows low confidence.
+- Positions are grid-square centres, so they are accurate to a few kilometres at best.
+- Tested in desktop Chrome and with unit tests. Not tested on real phones or in Safari and Firefox; the layout was only checked at narrow widths in a desktop browser.
+- The proxy keeps its cache in memory in one process. There is no persistence and no horizontal scaling.
+- Lines are 1 px wide (a WebGL limit); brightness and glow carry the emphasis.
+- WSPR.live is an unofficial mirror and can be slow or rate limit; the app shows stale data or a message when that happens.
+
+## Author
+
+Moji Tajik. [GitHub](https://github.com/MojtabaTajik), [LinkedIn](https://www.linkedin.com/in/mojitajik/).
+
+Licensed under the [MIT License](LICENSE).
