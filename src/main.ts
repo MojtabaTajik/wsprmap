@@ -486,12 +486,13 @@ function applyBalloon(r: BalloonResult, mode: 'stagger' | 'new') {
   const id = last ? ` · channel id ${escapeHtml(last.id13)}` : '';
   $('balSub').innerHTML = `${escapeHtml(bandInfo(r.band).label)}${r.startMinute !== null ? ` · starts at :${String(r.startMinute).padStart(2, '0')}` : ''}${freq}${id}`;
   const days = r.days;
+  const trunc = r.truncated ? ' <b>Too much data:</b> only the newest part of the period was read. Choose a shorter period.' : '';
   if (!last) {
     $('balStats').innerHTML = '';
     $('altChart').innerHTML = '';
     $('altNote').textContent = '';
     $('balNote').innerHTML = r.regularSlots
-      ? `<b>No telemetry matched.</b> ${escapeHtml(r.call)} was heard in ${fmtInt(r.regularSlots)} slots, but no decodable telemetry message from the same receivers followed. Try adding the channel id, a longer period, or check the band.`
+      ? `<b>No telemetry matched.</b> ${escapeHtml(r.call)} was heard in ${fmtInt(r.regularSlots)} slots, but no decodable telemetry message from the same receivers followed. Try adding the channel id, a longer period, or check the band.${trunc}`
       : `<b>Nothing heard.</b> No transmissions from ${escapeHtml(r.call)} on ${escapeHtml(bandInfo(r.band).label)} in the last ${days} day${days > 1 ? 's' : ''}. Check the callsign and band.`;
     renderFeed();
     return;
@@ -506,7 +507,7 @@ function applyBalloon(r: BalloonResult, mode: 'stagger' | 'new') {
     <div><div class="label">Battery</div><div class="mini">${last.volts.toFixed(2)}<small>V</small></div><div class="sub">${last.gpsValid ? 'GPS lock' : 'no GPS lock'}</div></div>`;
   drawAltitude(r);
   const low = r.fixes.length < 3 ? '<b>Low confidence.</b> Only a few fixes matched, and a callsign that is not a balloon can match another flight by chance. ' : '';
-  $('balNote').innerHTML = `${low}${fmtInt(r.fixes.length)} fixes from ${fmtInt(r.regularSlots)} transmit slots (${fmtInt(r.partialSlots)} without telemetry). Height on the globe is exaggerated.`;
+  $('balNote').innerHTML = `${low}${fmtInt(r.fixes.length)} fixes from ${fmtInt(r.regularSlots)} transmit slots (${fmtInt(r.partialSlots)} without telemetry). Height on the globe is exaggerated.${trunc}`;
   renderFeed();
 }
 

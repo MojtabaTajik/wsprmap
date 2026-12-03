@@ -27,8 +27,9 @@ describe('decodeBasic against published vectors', () => {
   });
   it('matches the position, altitude, speed and GPS of the 2015 S-4 example (0C0QQE RG74 43)', () => {
     // Source: qrp-labs.com/flights/s4.html, a 2015 page that lists FN03IQ, 80 m, 0 m/s, GPS ok, 36 C and 3.8 V.
-    // The current decoder gives 38 C and 4.85 V for it, so temperature and voltage are NOT asserted: the 2015
-    // encoding is older than the current Traquito table, and the difference is unexplained (see README).
+    // The difference is explained. The page's 36 C contradicts its own formula: index 88 of the temperature
+    // scale is 38 C. Its voltage came from the old 3.00 + 0.05 * index mapping (3.85 V, shown as 3.8 V),
+    // while the current U4B/Traquito mapping reads the same index as 4.85 V.
     const d = decodeBasic('0C0QQE', 'RG74', 43);
     expect(d.ok).toBe(true);
     if (d.ok) {
@@ -36,6 +37,8 @@ describe('decodeBasic against published vectors', () => {
       expect(d.t.altitudeM).toBe(80);
       expect(d.t.speedKn).toBe(0);
       expect(d.t.gpsValid).toBe(true);
+      expect(d.t.tempC).toBe(38);
+      expect(d.t.volts).toBe(4.85);
       expect(gridToLatLon('FN03', d.t.grid56).lat).toBeGreaterThan(43);
     }
   });
@@ -63,6 +66,24 @@ describe('decodeBasic against published vectors', () => {
     const lo = encodeBasic({ grid56: 'AA', altitudeM: 0, tempC: 0, volts: 4.0, speedKn: 0, gpsValid: true }, '00');
     const d = decodeBasic(lo.call, lo.grid4, lo.powerDbm);
     expect(d.ok && d.t.volts).toBe(4);
+  });
+  it('matches hand-computed voltage indexes from the spec formula ((V-3)/0.05+20)%40', () => {
+    // Indexes worked out by hand, not by the code under test: 3.35 V -> 7+20 = 27, 4.85 V -> 37+20 = 57 % 40 = 17.
+    // Both are published decodes (Traquito example, S-4). The wrapped half 4.00-4.95 V is index 0-19.
+    const idx = (v: number) => (Math.round((v - 3) / 0.05) + 20) % 40;
+    expect(idx(3.35)).toBe(27);
+    expect(idx(4.85)).toBe(17);
+    const traquito = decodeBasic('0Y6RLQ', 'EI27', 33);
+    const s4 = decodeBasic('0C0QQE', 'RG74', 43);
+    expect(traquito.ok && idx(traquito.t.volts)).toBe(27);
+    expect(s4.ok && idx(s4.t.volts)).toBe(17);
+    // Boundaries of both halves: [volts, hand-computed index]
+    for (const [v, i] of [[3.0, 20], [3.95, 39], [4.0, 0], [4.95, 19]] as const) {
+      expect(idx(v)).toBe(i);
+      const m = encodeBasic({ grid56: 'AA', altitudeM: 0, tempC: 0, volts: v, speedKn: 0, gpsValid: true }, '00');
+      const d = decodeBasic(m.call, m.grid4, m.powerDbm);
+      expect(d.ok && d.t.volts).toBe(v);
+    }
   });
   it('rejects things that are not Basic Telemetry', () => {
     expect(decodeBasic('G0UPL', 'IO90', 10)).toEqual({ ok: false, reason: 'format' });
@@ -136,6 +157,20 @@ describe('cleanFixes', () => {
   });
 });
 
+describe('cleanFixes with a bad first fix', () => {
+  const fix = (t: number, lat: number, lon: number, id13 = '12') => ({ t, lat, lon, id13, grid6: '', grid56: 'AA', altitudeM: 1, tempC: 1, volts: 3.3, speedKn: 1, gpsValid: true, reporters: 1 });
+  it('keeps the good track when the first fix is wrong', () => {
+    const good = Array.from({ length: 40 }, (_, i) => fix(600 * (i + 1), 10 + i * 0.01, 10));
+    const out = cleanFixes([fix(0, 60, 100), ...good]);
+    expect(out).toHaveLength(40);
+    expect(out[0].t).toBe(600);
+  });
+  it('drops an outlier in the middle and keeps a track that restarts after a long gap', () => {
+    const run = [fix(0, 10, 10), fix(600, 10.01, 10), fix(1200, 50, 80), fix(1800, 10.02, 10)];
+    expect(cleanFixes(run).map((f) => f.t)).toEqual([0, 600, 1800]);
+  });
+});
+
 describe('saved balloon', () => {
   it('restores valid entries and ignores bad ones', () => {
     expect(parseSavedBalloon('{"call":"kr4ogh","band":14,"id13":""}')).toEqual({ call: 'KR4OGH', band: 14, id13: null });
@@ -167,11 +202,12 @@ describe('queries', () => {
     expect(a).toContain("tx_sign = 'TZ6BDQ'");
     expect(a).toContain('band = 14');
     expect(a).toContain('INTERVAL 3 DAY');
-    expect(a).toContain('LIMIT');
+    expect(a).toContain('ORDER BY time DESC LIMIT 20000'); // truncation must drop the OLDEST rows
     const b = teleSql(p, 4, 14097020, 14097100);
     expect(b).toContain("match(tx_sign, '^1[0-9A-Z]2[A-Z]{3}$')");
     expect(b).toContain('toMinute(time) % 10 = 6');
     expect(b).toContain('frequency BETWEEN 14097020 AND 14097100');
+    expect(b).toContain('ORDER BY time DESC LIMIT 30000');
     expect(teleSql({ ...p, id13: null }, 8, 1, 2)).toContain('% 10 = 0');
   });
   it('runs end to end with a stub database', async () => {
@@ -190,5 +226,40 @@ describe('queries', () => {
     expect(res.partialSlots).toBe(1);
     expect(res.telemetryCalls).toEqual([m.call]);
     expect(await trackBalloon(p, async () => ({ data: [] }))).toMatchObject({ fixes: [], startMinute: null });
+  });
+  it('reverses newest-first rows, and flags a result cut off at the row limit', async () => {
+    const T0 = 1_800_000_000 - (1_800_000_000 % 600) + 240;
+    const m = encodeBasic({ grid56: 'KM', altitudeM: 9000, tempC: -30, volts: 3.8, speedKn: 10, gpsValid: true }, '12');
+    const full = Array.from({ length: 20000 }, (_, i) => [T0 + 600 * (20000 - i), 'DL1AAA', 14097062, 'JN58']); // newest first
+    const res = await trackBalloon(p, async (sql) => (sql.includes("tx_sign = 'TZ6BDQ'") ? { data: full } : { data: [[T0 + 600 * 20000 + 120, 'DL1AAA', 14097062, m.call, m.grid4, m.powerDbm]] }));
+    expect(res.truncated).toBe(true);
+    expect(res.fixes).toHaveLength(1);
+    expect(res.fixes[0].t).toBe(T0 + 600 * 20000); // the NEWEST slot is kept and matched
+    const small = await trackBalloon(p, async (sql) => (sql.includes("tx_sign = 'TZ6BDQ'") ? { data: [[T0, 'DL1AAA', 14097062, 'JN58']] } : { data: [] }));
+    expect(small.truncated).toBe(false);
+  });
+  it('chooses the start minute by distinct slot times, not spot count', async () => {
+    const T0 = 1_800_000_000 - (1_800_000_000 % 600);
+    // Balloon at minute 4 for 6 cycles, heard by 1 receiver. A home station on the same call at minute 0 is
+    // heard by 50 receivers in 2 cycles: more spots, fewer distinct slots.
+    const balloon = Array.from({ length: 6 }, (_, i) => [T0 + 240 + 600 * i, 'DL1AAA', 14097062, 'JN58']);
+    const home = Array.from({ length: 100 }, (_, i) => [T0 + 600 * (i % 2), `RX${i}`, 14097500, 'IO91']);
+    const res = await trackBalloon(p, async (sql) => (sql.includes("tx_sign = 'TZ6BDQ'") ? { data: [...balloon, ...home] } : { data: [] }));
+    expect(res.startMinute).toBe(4);
+    expect(res.freqHz).toBe(14097062); // the home station's frequency does not enter the median
+    expect(res.regularSlots).toBe(6);
+  });
+  it('counts telemetry only for the matched flight, not other balloons in the lane', async () => {
+    const T0 = 1_800_000_000 - (1_800_000_000 % 600) + 240;
+    const mine = encodeBasic({ grid56: 'KM', altitudeM: 9000, tempC: -30, volts: 3.8, speedKn: 10, gpsValid: true }, '12');
+    const other = encodeBasic({ grid56: 'AA', altitudeM: 100, tempC: 10, volts: 3.3, speedKn: 0, gpsValid: true }, '06');
+    const q = { ...p, id13: null };
+    const res = await trackBalloon(q, async (sql) => {
+      if (sql.includes("tx_sign = 'TZ6BDQ'")) return { data: [[T0, 'DL1AAA', 14097062, 'JN58']] };
+      return { data: [[T0 + 120, 'DL1AAA', 14097062, mine.call, mine.grid4, mine.powerDbm], [T0 + 120, 'XX9ZZZ', 14097040, other.call, other.grid4, other.powerDbm], [T0 + 720, 'XX9ZZZ', 14097040, other.call, other.grid4, other.powerDbm]] };
+    });
+    expect(res.fixes).toHaveLength(1);
+    expect(res.telemetryCalls).toEqual([mine.call]);
+    expect(res.telemetryOnlySlots).toBe(0); // the other balloon's lone telemetry slot is not ours
   });
 });

@@ -196,17 +196,23 @@ export const MAX_SPEED_KMH = 700;
 export function cleanFixes(fixes: Fix[]): Fix[] {
   if (!fixes.length) return fixes;
   const id = mostCommon(fixes.map((f) => f.id13));
-  const out: Fix[] = [];
-  for (const f of fixes) {
-    if (f.id13 !== id) continue;
-    const prev = out[out.length - 1];
-    if (prev) {
-      const hours = (f.t - prev.t) / 3600;
-      if (hours < 6 && distanceKm(prev.lat, prev.lon, f.lat, f.lon) / Math.max(hours, 1 / 60) > MAX_SPEED_KMH) continue;
-    }
-    out.push(f);
+  const same = fixes.filter((f) => f.id13 === id);
+  const ok = (a: Fix, b: Fix) => {
+    const hours = (b.t - a.t) / 3600;
+    return hours >= 6 || distanceKm(a.lat, a.lon, b.lat, b.lon) / Math.max(hours, 1 / 60) <= MAX_SPEED_KMH;
+  };
+  // Longest chain in which every fix is reachable from the one before it. One bad fix, even the first,
+  // is left out without taking the good track after it along. Ties go to the more recent chain.
+  const len = new Array<number>(same.length).fill(1);
+  const from = new Array<number>(same.length).fill(-1);
+  for (let i = 1; i < same.length; i++) {
+    for (let j = 0; j < i; j++) if (len[j] + 1 >= len[i] && ok(same[j], same[i])) (len[i] = len[j] + 1), (from[i] = j);
   }
-  return out;
+  let end = 0;
+  for (let i = 1; i < same.length; i++) if (len[i] >= len[end]) end = i;
+  const out: Fix[] = [];
+  for (let i = end; i >= 0; i = from[i]) out.push(same[i]);
+  return out.reverse();
 }
 
 function mostCommon(xs: string[]): string {
@@ -244,14 +250,18 @@ export function validateBalloon(call: string, band: number, id13: string | null 
 
 const intOr = (n: number, d: number) => (Number.isFinite(n) ? Math.round(n) : d);
 
+/** Row limits of the two queries. Rows come back newest first, so a cut-off drops the oldest data. */
+export const REGULAR_LIMIT = 20000;
+export const TELE_LIMIT = 30000;
+
 export function regularSql(p: BalloonParams): string {
-  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc FROM wspr.rx WHERE time > now() - INTERVAL ${intOr(p.days, 1)} DAY AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}' ORDER BY time LIMIT 20000`;
+  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc FROM wspr.rx WHERE time > now() - INTERVAL ${intOr(p.days, 1)} DAY AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}' ORDER BY time DESC LIMIT ${REGULAR_LIMIT}`;
 }
 
 /** Telemetry callsigns look like 1?3???: id13 letters at positions 1 and 3, so match on that pattern only. */
 export function teleSql(p: BalloonParams, startMinute: number, freqLo: number, freqHi: number): string {
   const pat = p.id13 ? `^${p.id13[0]}[0-9A-Z]${p.id13[1]}[A-Z]{3}$` : '^[01Q][0-9A-Z][0-9][A-Z]{3}$';
-  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE time > now() - INTERVAL ${intOr(p.days, 1)} DAY AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 = ${(intOr(startMinute, 0) + 2) % 10} AND frequency BETWEEN ${intOr(freqLo, 0)} AND ${intOr(freqHi, 0)} AND match(tx_sign, '${pat}') ORDER BY time LIMIT 30000`;
+  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE time > now() - INTERVAL ${intOr(p.days, 1)} DAY AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 = ${(intOr(startMinute, 0) + 2) % 10} AND frequency BETWEEN ${intOr(freqLo, 0)} AND ${intOr(freqHi, 0)} AND match(tx_sign, '${pat}') ORDER BY time DESC LIMIT ${TELE_LIMIT}`;
 }
 
 export interface BalloonResult {
@@ -260,11 +270,14 @@ export interface BalloonResult {
   days: number;
   startMinute: number | null;
   freqHz: number | null;
-  /** Distinct telemetry callsigns seen in the matched slots. */
+  /** Distinct telemetry callsigns of the matched flight (same channel id) seen in the matched slots. */
   telemetryCalls: string[];
   regularSlots: number;
   partialSlots: number;
+  /** Telemetry slots of the matched flight with no regular message before them. */
   telemetryOnlySlots: number;
+  /** A query hit its row limit, so the oldest part of the period is missing. */
+  truncated?: boolean;
   fixes: Fix[];
 }
 
@@ -275,29 +288,44 @@ const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.len
 /** Run the two queries, then match and decode. Shared by the browser (direct mode) and the proxy. */
 export async function trackBalloon(p: BalloonParams, run: RunQuery): Promise<BalloonResult> {
   const empty: BalloonResult = { call: p.call, band: p.band, days: p.days, startMinute: null, freqHz: null, telemetryCalls: [], regularSlots: 0, partialSlots: 0, telemetryOnlySlots: 0, fixes: [] };
-  const reg = (await run(regularSql(p))).data.map((r) => ({ t: Number(r[0]), rx: String(r[1]), freq: Number(r[2]), grid4: String(r[3]).slice(0, 4) }));
+  const regRows = (await run(regularSql(p))).data;
+  // Newest first from the database: put them back in time order.
+  const reg = regRows.map((r) => ({ t: Number(r[0]), rx: String(r[1]), freq: Number(r[2]), grid4: String(r[3]).slice(0, 4) })).reverse();
   if (!reg.length) return empty;
 
-  // The start minute is whichever 2-minute slot in the 10-minute cycle carries this callsign most often.
-  const counts = new Array<number>(5).fill(0);
-  for (const r of reg) counts[Math.floor(r.t / 60 / 2) % 5]++;
-  const startMinute = counts.indexOf(Math.max(...counts)) * 2;
+  // The start minute is the 2-minute slot of the 10-minute cycle with the most DISTINCT transmit times. Counting
+  // spots would let a callsign that is also heard from a home station, by many receivers, win the vote.
+  const times: Set<number>[] = Array.from({ length: 5 }, () => new Set());
+  for (const r of reg) times[Math.floor(r.t / 60 / 2) % 5].add(r.t);
+  const startMinute = times.reduce((best, s, i) => (s.size > times[best].size ? i : best), 0) * 2;
+  // Spots outside that slot are left out of everything below (frequency, grid, matching).
   const mine = reg.filter((r) => Math.floor(r.t / 60) % 10 === startMinute);
   const f = median(mine.map((r) => r.freq));
 
-  const tele = (await run(teleSql(p, startMinute, f - 40, f + 40))).data.map((r) => ({
-    t: Number(r[0]),
-    rx: String(r[1]),
-    freq: Number(r[2]),
-    call: String(r[3]),
-    grid4: String(r[4]),
-    power: Number(r[5]),
-  }));
+  const teleRows = (await run(teleSql(p, startMinute, f - 40, f + 40))).data;
+  const tele = teleRows
+    .map((r) => ({ t: Number(r[0]), rx: String(r[1]), freq: Number(r[2]), call: String(r[3]), grid4: String(r[4]), power: Number(r[5]) }))
+    .reverse();
   const slots = new Set(mine.map((r) => r.t));
   const r = buildFixes(mine, tele);
-  const regularSlots = slots.size;
-  const calls = [...new Set(tele.filter((x) => slots.has(x.t - 120)).map((x) => x.call))];
-  return { ...empty, startMinute, freqHz: f, telemetryCalls: calls.slice(0, 8), regularSlots, partialSlots: r.partialSlots, telemetryOnlySlots: r.telemetryOnlySlots, fixes: cleanFixes(r.fixes) };
+  const fixes = cleanFixes(r.fixes);
+
+  // Other balloons share the lane when no channel id was given: count only the flight that matched.
+  const flightId = p.id13 ?? (fixes.length ? fixes[0].id13 : null);
+  const own = flightId ? tele.filter((x) => x.call[0] + x.call[2] === flightId) : [];
+  const calls = [...new Set(own.filter((x) => slots.has(x.t - 120)).map((x) => x.call))];
+  const telemetryOnlySlots = new Set(own.filter((x) => !slots.has(x.t - 120)).map((x) => x.t)).size;
+  return {
+    ...empty,
+    startMinute,
+    freqHz: f,
+    telemetryCalls: calls.slice(0, 8),
+    regularSlots: slots.size,
+    partialSlots: r.partialSlots,
+    telemetryOnlySlots,
+    truncated: regRows.length >= REGULAR_LIMIT || teleRows.length >= TELE_LIMIT,
+    fixes,
+  };
 }
 
 /** Ground speed in km/h from knots. */
