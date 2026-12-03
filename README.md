@@ -29,7 +29,7 @@ npm run dev               # no server: the browser queries WSPR.live directly
 Deploy as a single process: build the client with the proxy base URL, then start the server, which also serves `dist/`.
 
 ```sh
-VITE_API_BASE= npm run build   # empty = same origin; or set VITE_API_BASE=https://api.example.com
+VITE_API_BASE=https://example.com npm run build   # the URL the proxy is served from (an empty value means direct mode)
 npm start                      # PORT=8787 by default
 ```
 
