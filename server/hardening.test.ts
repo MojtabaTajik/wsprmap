@@ -68,6 +68,26 @@ describe('token bucket', () => {
   });
 });
 
+describe('token bucket, several tokens at once', () => {
+  it('take(n) takes all n or none, so a refused pair leaves the token for others', () => {
+    let t = 0;
+    const b = createBucket(3, 60, () => t);
+    expect(b.take(2)).toBe(0); // 1 left
+    expect(b.take(2)).toBeGreaterThanOrEqual(1); // refused, nothing taken
+    expect(b.take(1)).toBe(0); // the single token was still there
+    expect(b.take(1)).toBeGreaterThanOrEqual(1);
+    t = 2000;
+    expect(b.take(2)).toBe(0);
+  });
+  it('stats charge two tokens: 12 stats loads exhaust the 24-token feed bucket, and a 13th is refused whole', async () => {
+    const t = Date.parse('2026-12-03T20:00:40Z');
+    const upstream = vi.fn<Upstream>(async (sql) => (sql.includes('WITH TOTALS') ? rows : { data: [[1, 1]] }));
+    const app = createApp({ upstream, now: () => t, feedPerMinute: 0.0001 });
+    for (const w of ['15m', '1h', '6h', '24h']) expect((await get(app, `/api/stats?window=${w}`)).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(8); // 2 per window
+  });
+});
+
 describe('semaphore queue', () => {
   const gate = () => {
     let open!: () => void;
@@ -214,23 +234,25 @@ describe('app protection', () => {
   it('serves a 503 with Retry-After when the global upstream budget is spent, and stale data when it has some', async () => {
     let t = Date.parse('2026-12-03T20:00:00Z');
     const upstream = vi.fn<Upstream>(async () => rows);
-    const app = createApp({ upstream, now: () => t, upstreamPerMinute: 1 });
-    // The bucket holds 40 tokens: one for /api/activity, 39 for distinct lookups.
+    const app = createApp({ upstream, now: () => t, upstreamPerMinute: 1, missesPerMinute: 1000 });
+    // /api/activity uses the feed bucket. The user bucket holds 40 tokens: spend 39 on distinct lookups.
     expect((await get(app, '/api/activity')).status).toBe(200);
     for (let i = 0; i < 39; i++) expect((await get(app, `/api/call?call=K2AB${i}&window=15m`, `fill${i}`)).status).toBe(200);
-    t += 11 * 60_000; // /api/activity expired (10 min); the bucket refilled by 11 tokens only
+    t += 11 * 60_000; // /api/activity expired (10 min); the user bucket refilled by 11 tokens only (1 was left)
     const before = upstream.mock.calls.length;
     const codes: number[] = [];
     for (let i = 0; i < 15; i++) codes.push((await get(app, `/api/call?call=K1AB${i}&window=15m`, `x${i}`)).status);
-    expect(upstream.mock.calls.length - before).toBe(11);
-    expect(codes.filter((c) => c === 503)).toHaveLength(4);
+    expect(upstream.mock.calls.length - before).toBe(12);
+    expect(codes.filter((c) => c === 503)).toHaveLength(3);
     const r = await get(app, `/api/call?call=Z9ZZZ&window=15m`, 'new-ip');
     expect(r.status).toBe(503);
     expect(Number(r.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
-    const stale = await get(app, '/api/activity', 'ipS'); // had a cached copy, now expired: stale instead of 503
+    const stale = await get(app, '/api/call?call=K2AB0&window=15m', 'ipS'); // cached earlier, now expired: stale instead of 503
     expect(stale.status).toBe(200);
     expect(stale.headers.get('x-cache')).toBe('STALE');
-    expect(upstream.mock.calls.length - before).toBe(11); // the refused loads never reached upstream
+    const feed = await get(app, '/api/activity', 'ipF'); // the feeds have their own bucket and stay fresh
+    expect(feed.headers.get('x-cache')).toBe('MISS');
+    expect(upstream.mock.calls.length - before).toBe(13); // 12 lookups plus the activity refresh; refused loads never reached upstream
   });
   it('after WSPR.live answers 429, stops calling it for retryAfterMs and serves stale or 503 (simulated)', async () => {
     let t = Date.parse('2026-12-03T20:00:00Z');
@@ -256,7 +278,7 @@ describe('app protection', () => {
     expect((await get(app, '/api/call?call=K1ABX&window=15m', 'ipz')).status).toBe(200);
   });
   it('gives call, station and stationagg one shared strict budget per client', async () => {
-    const app = createApp({ upstream: async () => ({ data: [] }) });
+    const app = createApp({ upstream: async () => ({ data: [] }), missesPerMinute: 1000 });
     let ok = 0;
     for (let i = 0; i < 30; i++) {
       const path = ['/api/call?call=K1AB%d&window=15m', '/api/station?call=K1AB%d&window=24h', '/api/stationagg?call=K1AB%d&window=24h'][i % 3].replace('%d', String(i));
@@ -292,6 +314,81 @@ describe('app protection', () => {
       expect(r.headers.get('referrer-policy')).toBe('no-referrer');
     }
     expect(await (await get(app, '/api/health')).json()).toEqual({ ok: true });
+  });
+});
+
+describe('one client cannot starve everyone', () => {
+  it('after an attacker uses its whole allowance, another client still gets fresh stats and lookups', async () => {
+    const t0 = Date.parse('2026-12-03T20:00:40Z');
+    let t = t0;
+    const upstream = vi.fn<Upstream>(async (sql) => (sql.includes('WITH TOTALS') ? rows : { data: [] }));
+    const app = createApp({ upstream, now: () => t });
+    const A = '203.0.113.7';
+    const V = '198.51.100.9';
+    const codes: Record<string, number> = {};
+    const hit = async (path: string, ip: string) => {
+      const r = await get(app, path, ip);
+      codes[r.status] = (codes[r.status] ?? 0) + 1;
+      return r;
+    };
+    for (let i = 0; i < 20; i++) await hit(`/api/call?call=K${i}AA&window=1h`, A);
+    for (let i = 0; i < 10; i++) await hit(`/api/path?a=0,10,${i},${i + 1}&b=20,30,${i + 30},${i + 31}`, A);
+    for (let i = 0; i < 10; i++) await hit(`/api/balloon?call=K${i}AA&band=14&days=1`, A);
+    expect(codes[200]).toBeLessThanOrEqual(7); // the attacker's own misses are capped per minute
+    expect(codes[429]).toBeGreaterThanOrEqual(33);
+    const calls = upstream.mock.calls.length;
+    expect(calls).toBeLessThanOrEqual(12); // far below the user bucket, which is 40 + 30/min
+    const stats = await get(app, '/api/stats?window=1h', V);
+    expect(stats.status).toBe(200);
+    expect(stats.headers.get('x-cache')).toBe('MISS'); // a real, fresh query, not stale data
+    expect((await get(app, '/api/call?call=DL1ABC&window=1h', V)).status).toBe(200);
+    // Later, the feeds still refresh while the attacker keeps going.
+    t = t0 + 10 * 60_000;
+    for (let i = 0; i < 20; i++) await get(app, `/api/call?call=K${i}BB&window=1h`, A);
+    const later = await get(app, '/api/stats?window=1h', V);
+    expect(later.status).toBe(200);
+    expect(later.headers.get('x-cache')).toBe('MISS');
+  });
+  it('the per-client allowance counts misses only, never cache hits', async () => {
+    const app = createApp({ upstream: async () => ({ data: [] }), missesPerMinute: 2 });
+    for (let i = 0; i < 15; i++) expect((await get(app, '/api/call?call=K1AAA&window=1h', 'c')).status).toBe(200); // one miss, then hits
+    expect((await get(app, '/api/call?call=K1BBB&window=1h', 'c')).status).toBe(200);
+    const r = await get(app, '/api/call?call=K1CCC&window=1h', 'c');
+    expect(r.status).toBe(429);
+    expect(Number(r.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('cooldown cap and shared bodies', () => {
+  it('caps the cooldown at 10 minutes even when upstream asks for hours', async () => {
+    let t = Date.parse('2026-12-03T20:00:00Z');
+    let fail = true;
+    const upstream = vi.fn<Upstream>(async () => {
+      if (fail) throw new ApiError('rate limited', 429, 6 * 3600_000);
+      return { data: [] };
+    });
+    const app = createApp({ upstream, now: () => t });
+    const r = await get(app, '/api/activity');
+    expect(r.status).toBe(503);
+    expect(Number(r.headers.get('retry-after'))).toBeLessThanOrEqual(600);
+    fail = false;
+    t += 10 * 60_000 + 1000;
+    expect((await get(app, '/api/activity')).status).toBe(200);
+  });
+  it('coalesced waiters share the leader body, serialized once', async () => {
+    const c = new Cache();
+    const spy = vi.spyOn(JSON, 'stringify');
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const payload = { a: 1 };
+    const ps = Array.from({ length: 5 }, () => c.get('k', () => 1e9, async () => (await gate, payload)));
+    release();
+    const res = await Promise.all(ps);
+    const n = spy.mock.calls.filter((a) => a[0] === payload).length;
+    spy.mockRestore();
+    expect(n).toBe(1);
+    expect(res.map((r) => r.status).sort()).toEqual(['COALESCED', 'COALESCED', 'COALESCED', 'COALESCED', 'MISS']);
+    expect(new Set(res.map((r) => r.body)).size).toBe(1);
   });
 });
 

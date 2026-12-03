@@ -24,8 +24,8 @@ const cspHeader = { [process.env.CSP_REPORT_ONLY === '1' ? 'content-security-pol
 const staticDir = process.env.STATIC_DIR ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'dist');
 
 const app = createApp({
-  // One retry at most: the server should be gentler with WSPR.live than a browser is.
-  upstream: (sql, signal) => query(sql, signal, { retries: [2000], timeoutMs: 25000 }),
+  // No retries here: a retry would be an upstream call outside the token buckets.
+  upstream: (sql, signal) => query(sql, signal, { retries: [], timeoutMs: 25000 }),
   rateLimit: { max: Number(process.env.RATE_LIMIT ?? 120), windowMs: 60000 },
   corsOrigin: process.env.CORS_ORIGIN,
 });

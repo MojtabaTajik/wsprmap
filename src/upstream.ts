@@ -42,7 +42,7 @@ export async function query(sql: string, signal?: AbortSignal, opts: QueryOption
       if (res.ok) return (await res.json()) as JsonCompact;
       if (res.status === 429) {
         const secs = Number(res.headers.get('Retry-After'));
-        throw new ApiError('WSPR.live is rate limiting requests', 429, Number.isFinite(secs) && secs > 0 ? secs * 1000 : undefined);
+        throw new ApiError('WSPR.live is rate limiting requests', 429, Number.isFinite(secs) && secs > 0 ? Math.min(secs, 600) * 1000 : undefined);
       }
       if (res.status < 500 || attempt >= delays.length) throw new ApiError(`WSPR.live returned HTTP ${res.status}`, res.status);
     } catch (err) {

@@ -7,3 +7,6 @@ export class Overloaded extends Error {
     super(message);
   }
 }
+
+/** One client used up its own allowance of uncached queries. Mapped to 429, so others are not told the server is busy. */
+export class RateLimited extends Overloaded {}

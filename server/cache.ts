@@ -20,7 +20,8 @@ interface Entry {
 }
 
 interface Inflight {
-  p: Promise<unknown>;
+  /** Resolves to the value and its serialized body, so waiters share one JSON.stringify. */
+  p: Promise<{ value: unknown; body: string }>;
   ctrl: AbortController;
   waiters: number;
 }
@@ -39,14 +40,16 @@ const CYCLE_MS = 120000;
 const OFFSET_MS = 30000; // spots land a little after their 2-minute slot ends
 
 /**
- * Expiry timestamp for data fetched at `now`: the next WSPR poll point (every `cycles` cycles), at least 20 s away.
+ * Expiry timestamp for data fetched at `now`: the next WSPR poll point (every `cycles` cycles). Close to a boundary
+ * the entry is short-lived instead of being pushed a whole cycle later, so a browser polling 15 s after the boundary
+ * never gets last cycle's data from a cold key.
  * Browsers poll 15 s later than this (POLL_OFFSET_MS in src/poller.ts), so a client whose clock runs up to 15 s
  * ahead still lands after the entry has expired instead of getting the previous cycle.
  */
 export function cycleExpiry(now: number, cycles = 1): number {
   const period = CYCLE_MS * cycles;
   let at = Math.ceil((now - OFFSET_MS) / period) * period + OFFSET_MS;
-  if (at - now < 20000) at += period;
+  if (at <= now) at += period;
   return at;
 }
 
@@ -108,8 +111,8 @@ export class Cache {
       running.waiters++;
       const off = this.watch(running, signal);
       try {
-        const v = (await running.p) as T;
-        return result<T>(JSON.stringify(v), 'COALESCED', 0, v);
+        const r = await running.p;
+        return result<T>(r.body, 'COALESCED', 0, r.value as T);
       } catch (err) {
         return this.fallback<T>(hit, err);
       } finally {
@@ -118,13 +121,12 @@ export class Cache {
     }
 
     const ctrl = new AbortController();
-    const p = load(ctrl.signal);
+    const p = load(ctrl.signal).then((value) => ({ value, body: JSON.stringify(value) }));
     const flight: Inflight = { p, ctrl, waiters: 1 };
     this.inflight.set(key, flight);
     const off = this.watch(flight, signal);
     try {
-      const value = await p;
-      const body = JSON.stringify(value);
+      const { value, body } = await p;
       const at = this.now();
       this.failures.delete(key);
       this.store(key, { body, at, expires: expiry(at) });

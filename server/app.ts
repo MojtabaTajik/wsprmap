@@ -27,7 +27,7 @@ import { parseId13, trackBalloon, validateBalloon, type BalloonParams } from '..
 import { SPOT_BUDGET } from '../src/config';
 import { createBucket } from './bucket';
 import { Cache, cycleExpiry } from './cache';
-import { Overloaded } from './errors';
+import { Overloaded, RateLimited } from './errors';
 import { limitKey } from './ip';
 import { createRateLimiter } from './ratelimit';
 import { createSemaphore } from './semaphore';
@@ -36,8 +36,12 @@ export type Upstream = (sql: string, signal?: AbortSignal) => Promise<JsonCompac
 
 export interface AppOptions {
   upstream: Upstream;
-  /** Upstream calls allowed per minute for all cache misses together (default 30). */
+  /** Upstream calls per minute for user lookups (call, station, stationagg, path, balloon) together (default 30). */
   upstreamPerMinute?: number;
+  /** Upstream calls per minute reserved for the shared feeds: stats, spots, activity (default 12). */
+  feedPerMinute?: number;
+  /** Cache misses per minute one client may cause (default 7). */
+  missesPerMinute?: number;
   now?: () => number;
   rateLimit?: { max: number; windowMs: number };
   corsOrigin?: string;
@@ -71,6 +75,8 @@ function callParam(q: URLSearchParams): string {
 interface Endpoint<P> {
   /** Stricter per-IP limit for expensive endpoints. */
   limit?: { max: number; windowMs: number };
+  /** Cache misses count against the client's own allowance and the shared user bucket (not the feed bucket). */
+  user?: boolean;
   /** Use this limiter (shared with other endpoints) instead of making one from `limit`. */
   limiter?: ReturnType<typeof createRateLimiter>;
   parse(q: URLSearchParams): P;
@@ -80,12 +86,15 @@ interface Endpoint<P> {
 }
 
 interface Ctx {
+  /** Take `n` upstream calls from the budget of this request's pool, or throw. Call once before querying. */
+  charge(n: number): void;
   upstream: Upstream;
   getStats(win: TimeWindow): Promise<ReturnType<typeof parseStats>>;
 }
 
 const SECURITY_HEADERS = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' };
 const DEFAULT_COOLDOWN_MS = 60000;
+const MAX_COOLDOWN_MS = 10 * 60000;
 
 export function createApp(opts: AppOptions) {
   const now = opts.now ?? Date.now;
@@ -93,36 +102,44 @@ export function createApp(opts: AppOptions) {
   const limit = createRateLimiter(opts.rateLimit?.max ?? 120, opts.rateLimit?.windowMs ?? 60000, now);
   const lookupLimit = createRateLimiter(20, 60000, now); // call, station and stationagg share one budget per client
   const cors = { 'access-control-allow-origin': opts.corsOrigin ?? '*', ...SECURITY_HEADERS };
-  const bucket = createBucket(40, opts.upstreamPerMinute ?? 30, now);
+  // Two pools, so a client that burns the user pool cannot starve the feeds every visitor needs.
+  const feedBucket = createBucket(24, opts.feedPerMinute ?? 12, now);
+  const userBucket = createBucket(40, opts.upstreamPerMinute ?? 30, now);
+  const missLimit = createRateLimiter(opts.missesPerMinute ?? 7, 60000, now);
   let cooldownUntil = 0;
 
-  /**
-   * Every upstream call goes through here: a global budget for cache misses, and a cooldown after WSPR.live
-   * answered 429, during which we do not call it at all (callers get stale data or a 503).
-   */
+  /** A call to WSPR.live. After it answered 429 we stop calling it for the time it asked (at most 10 min). */
   const upstream: Upstream = async (sql, signal) => {
-    const t = now();
-    if (t < cooldownUntil) throw new ApiError('WSPR.live is rate limiting requests', 429, cooldownUntil - t);
-    const wait = bucket.take();
-    if (wait) throw new Overloaded('Too many uncached queries right now', wait);
     try {
       return await opts.upstream(sql, signal);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 429) cooldownUntil = now() + (err.retryAfterMs ?? DEFAULT_COOLDOWN_MS);
+      if (err instanceof ApiError && err.status === 429) cooldownUntil = now() + Math.min(err.retryAfterMs ?? DEFAULT_COOLDOWN_MS, MAX_COOLDOWN_MS);
       throw err;
     }
   };
-  const ctx: Ctx = {
+
+  /** `who` is the client's limit key for user lookups, undefined for the shared feeds. Only cache misses get here. */
+  const ctxFor = (who?: string): Ctx => ({
+    charge(n) {
+      const t = now();
+      if (t < cooldownUntil) throw new ApiError('WSPR.live is rate limiting requests', 429, cooldownUntil - t);
+      if (who !== undefined) {
+        const m = missLimit(who);
+        if (!m.ok) throw new RateLimited('Too many uncached lookups from you. Try again in a moment.', m.retryAfterSec);
+      }
+      const wait = (who === undefined ? feedBucket : userBucket).take(n);
+      if (wait) throw new Overloaded('Too many uncached queries right now', wait);
+    },
     upstream,
     getStats: (win) => stats.run(win),
-  };
+  });
 
   const run = <P>(e: Endpoint<P>) => ({
     limiter: e.limiter ?? (e.limit ? createRateLimiter(e.limit.max, e.limit.windowMs, now) : undefined),
-    run: async (p: P) => (await cache.get(e.key(p), e.expiry(p), (s) => e.load(p, ctx, s) as Promise<never>)).value,
-    handle: async (q: URLSearchParams, signal?: AbortSignal) => {
+    run: async (p: P) => (await cache.get(e.key(p), e.expiry(p), (s) => e.load(p, ctxFor(), s) as Promise<never>)).value,
+    handle: async (q: URLSearchParams, signal?: AbortSignal, who?: string) => {
       const p = e.parse(q);
-      return cache.get(e.key(p), e.expiry(p), (s) => e.load(p, ctx, s), signal);
+      return cache.get(e.key(p), e.expiry(p), (s) => e.load(p, ctxFor(e.user ? who : undefined), s), signal);
     },
   });
 
@@ -130,11 +147,12 @@ export function createApp(opts: AppOptions) {
     parse: windowParam,
     key: (w) => `stats:${w.id}`,
     expiry: (w) => (t) => cycleExpiry(t, w.cycles),
-    async load(w, _c, signal) {
+    async load(w, c, signal) {
+      c.charge(2); // both queries or neither
       const ac = new AbortController();
       const both = AbortSignal.any([signal, ac.signal]);
       try {
-        const [bands, series] = await Promise.all([upstream(bandsSql(w), both), upstream(seriesSql(w), both)]);
+        const [bands, series] = await Promise.all([c.upstream(bandsSql(w), both), c.upstream(seriesSql(w), both)]);
         return parseStats(bands, series);
       } catch (err) {
         ac.abort();
@@ -149,50 +167,61 @@ export function createApp(opts: AppOptions) {
     expiry: (w) => (t) => cycleExpiry(t, w.cycles),
     async load(w, c, signal) {
       const s = await c.getStats(w);
+      c.charge(1);
       const sql = buildSpotsSql(w.minutes, planSampling(s.bands, SPOT_BUDGET), Math.round(SPOT_BUDGET * 1.6));
-      return (await upstream(sql, signal)).data.map(toSpot);
+      return (await c.upstream(sql, signal)).data.map(toSpot);
     },
   });
 
   const call = run<{ call: string; w: TimeWindow }>({
+    user: true,
     limiter: lookupLimit,
     parse: (q) => ({ call: callParam(q), w: windowParam(q) }),
     key: (p) => `call:${p.call}:${p.w.id}`,
     expiry: (p) => (t) => cycleExpiry(t, p.w.cycles),
-    async load(p, _c, signal) {
-      return (await upstream(callSpotsSql(p.call, p.w.minutes), signal)).data.map(toSpot).filter((s) => KNOWN_BANDS.has(s.band));
+    async load(p, c, signal) {
+      c.charge(1);
+      return (await c.upstream(callSpotsSql(p.call, p.w.minutes), signal)).data.map(toSpot).filter((s) => KNOWN_BANDS.has(s.band));
     },
   });
 
   const station = run<{ call: string; w: TimeWindow }>({
+    user: true,
     limiter: lookupLimit,
     parse: (q) => ({ call: callParam(q), w: stationWindowParam(q) }),
     key: (p) => `station:${p.call}:${p.w.id}`,
     expiry: (p) => (t) => cycleExpiry(t, p.w.cycles),
-    async load(p, _c, signal) {
-      return (await upstream(callSpotsSql(p.call, p.w.minutes, STATION_LIMIT), signal)).data.map(toSpot).filter((s) => KNOWN_BANDS.has(s.band));
+    async load(p, c, signal) {
+      c.charge(1);
+      return (await c.upstream(callSpotsSql(p.call, p.w.minutes, STATION_LIMIT), signal)).data.map(toSpot).filter((s) => KNOWN_BANDS.has(s.band));
     },
   });
 
   const stationAgg = run<{ call: string; w: TimeWindow }>({
+    user: true,
     limiter: lookupLimit,
     parse: (q) => ({ call: callParam(q), w: stationWindowParam(q) }),
     key: (p) => `stationagg:${p.call}:${p.w.id}`,
     expiry: (p) => (t) => cycleExpiry(t, p.w.cycles),
-    load: async (p, _c, signal) => parseStationAgg(await upstream(stationAggSql(p.call, p.w.minutes), signal)),
+    async load(p, c, signal) {
+      c.charge(1);
+      return parseStationAgg(await c.upstream(stationAggSql(p.call, p.w.minutes), signal));
+    },
   });
 
   const activity = run<null>({
     parse: () => null,
     key: () => 'activity',
     expiry: () => (t) => t + 10 * 60000,
-    async load(_p, _c, signal) {
-      return parseActivity(await upstream(activitySql(), signal));
+    async load(_p, c, signal) {
+      c.charge(1);
+      return parseActivity(await c.upstream(activitySql(), signal));
     },
   });
 
   const heavy = createSemaphore(2, { maxWaiting: 10, waitMs: 15000 });
   const path = run<{ a: ReturnType<typeof parseBox> & object; b: ReturnType<typeof parseBox> & object }>({
+    user: true,
     limit: { max: 10, windowMs: 60000 },
     parse: (q) => {
       const a = parseBox(q.get('a'));
@@ -203,10 +232,15 @@ export function createApp(opts: AppOptions) {
     },
     key: (p) => `path:${boxKey(p.a)}|${boxKey(p.b)}`,
     expiry: () => (t) => t + 60 * 60000,
-    load: (p, _c, signal) => heavy(async () => parsePath(await upstream(pathSql(p.a, p.b), signal)), signal),
+    load: (p, c, signal) =>
+      heavy(async () => {
+        c.charge(1); // after the wait for a slot, so a refused waiter costs nothing
+        return parsePath(await c.upstream(pathSql(p.a, p.b), signal));
+      }, signal),
   });
 
   const balloon = run<BalloonParams>({
+    user: true,
     limit: { max: 10, windowMs: 60000 },
     parse: (q) => {
       const p = validateBalloon(q.get('call') ?? '', Number(q.get('band')), parseId13(q.get('id13')), Number(q.get('days') ?? 1));
@@ -215,10 +249,14 @@ export function createApp(opts: AppOptions) {
     },
     key: (p) => `balloon:${p.call}:${p.band}:${p.id13 ?? '-'}:${p.days}`,
     expiry: () => (t) => t + 5 * 60000,
-    load: (p, _c, signal) => heavy(() => trackBalloon(p, (sql) => upstream(sql, signal)), signal),
+    load: (p, c, signal) =>
+      heavy(() => {
+        c.charge(2); // regular and telemetry query
+        return trackBalloon(p, (sql) => c.upstream(sql, signal));
+      }, signal),
   });
 
-  const routes: Record<string, { limiter?: ReturnType<typeof createRateLimiter>; handle: (q: URLSearchParams, signal?: AbortSignal) => Promise<{ body: string; status: string; age: number }> }> = {
+  const routes: Record<string, { limiter?: ReturnType<typeof createRateLimiter>; handle: (q: URLSearchParams, signal?: AbortSignal, who?: string) => Promise<{ body: string; status: string; age: number }> }> = {
     '/api/stats': stats,
     '/api/spots': spots,
     '/api/call': call,
@@ -246,13 +284,14 @@ export function createApp(opts: AppOptions) {
     if (strict && !strict.ok) return json({ error: 'Too many path queries. Try again in a moment.' }, 429, { ...cors, 'retry-after': String(strict.retryAfterSec) });
 
     try {
-      const r = await route.handle(url.searchParams, req.signal);
+      const r = await route.handle(url.searchParams, req.signal, key);
       return new Response(r.body, { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', ...cors, 'x-cache': r.status, 'cache-control': 'public, max-age=20' } });
     } catch (err) {
       if (err instanceof BadRequest) return json({ error: err.message }, 400, cors);
+      if (err instanceof RateLimited) return json({ error: err.message }, 429, { ...cors, 'retry-after': String(err.retryAfterSec) });
       if (err instanceof Overloaded) return json({ error: err.message }, 503, { ...cors, 'retry-after': String(err.retryAfterSec) });
       if (err instanceof ApiError && err.status === 429) {
-        return json({ error: 'WSPR.live is rate limiting requests' }, 503, { ...cors, 'retry-after': String(Math.ceil((err.retryAfterMs ?? 60000) / 1000)) });
+        return json({ error: 'WSPR.live is rate limiting requests' }, 503, { ...cors, 'retry-after': String(Math.ceil(Math.min(err.retryAfterMs ?? DEFAULT_COOLDOWN_MS, MAX_COOLDOWN_MS) / 1000)) });
       }
       const msg = err instanceof ApiError ? err.message : 'Upstream error';
       return json({ error: msg }, 502, cors);

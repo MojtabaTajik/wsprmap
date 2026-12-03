@@ -7,10 +7,14 @@ import { createSemaphore } from './semaphore';
 import { encodeBasic } from '../src/balloon';
 
 describe('cycleExpiry', () => {
-  it('expires at the next poll point, at least 20 s away', () => {
+  it('expires at the next poll point, even when it is close', () => {
     const t = Date.parse('2026-12-03T20:00:00Z');
     expect(cycleExpiry(t)).toBe(Date.parse('2026-12-03T20:00:30Z'));
-    expect(cycleExpiry(t + 15_000)).toBe(Date.parse('2026-12-03T20:02:30Z'));
+    // 15 s before the boundary: expire AT the boundary. Pushing a whole cycle later would hand a browser that polls
+    // at :45 last cycle's data for a cold key.
+    expect(cycleExpiry(t + 15_000)).toBe(Date.parse('2026-12-03T20:00:30Z'));
+    expect(cycleExpiry(Date.parse('2026-12-03T20:00:30Z'))).toBe(Date.parse('2026-12-03T20:02:30Z')); // never already expired
+    expect(cycleExpiry(t + 31_000)).toBe(Date.parse('2026-12-03T20:02:30Z'));
     expect(cycleExpiry(t + 40_000, 3)).toBe(Date.parse('2026-12-03T20:06:30Z'));
   });
 });
