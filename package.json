@@ -2,6 +2,10 @@
   "name": "wsprmap",
   "private": true,
   "version": "0.1.0",
+  "license": "MIT",
+  "author": "Moji Tajik (https://github.com/MojtabaTajik)",
+  "homepage": "https://wsprmap.com",
+  "repository": { "type": "git", "url": "git+https://github.com/MojtabaTajik/wsprmap.git" },
   "description": "WSPR Map: live worldwide WSPR propagation on a 3D globe (wsprmap.com)",
   "type": "module",
   "scripts": {
