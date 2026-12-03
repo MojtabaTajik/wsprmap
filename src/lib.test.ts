@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { arcPoints, subsolarPoint, toCartesian } from './geo';
-import { buildSpotsSql, niceMod, planSampling, sanitizeCall } from './api';
+import { buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, planSampling, sanitizeCall } from './sql';
 
 describe('geo', () => {
   it('puts lat/lon 0,0 on +z like three-globe', () => {
@@ -67,6 +67,19 @@ describe('sampling', () => {
     expect(sql).toContain('band = 50');
     expect(sql).toContain('distance > 0');
     expect(sql).toContain('LIMIT 100');
+  });
+  it('sanitizes the callsign at the SQL sink', () => {
+    const sql = callSpotsSql("k1abc' OR 1=1 --", 60);
+    expect(sql).toContain("tx_sign = 'K1ABCOR11'");
+    expect(sql).not.toContain("'1=1");
+    expect(sql).not.toContain('--');
+  });
+  it('recognises plausible callsigns', () => {
+    expect(isPlausibleCall('K1ABC')).toBe(true);
+    expect(isPlausibleCall('DL/G4ABC')).toBe(true);
+    expect(isPlausibleCall('ABC')).toBe(false);
+    expect(isPlausibleCall('12345')).toBe(false);
+    expect(isPlausibleCall('A1')).toBe(false);
   });
   it('strips anything that is not a callsign character', () => {
     expect(sanitizeCall("w1aw' OR 1=1 --")).toBe('W1AWOR11');

@@ -13,6 +13,35 @@ npm run build    # type-check + production build into dist/
 npm test         # unit tests (sampling, geometry, sun position)
 ```
 
+## Cache proxy (optional)
+
+`server/` is a small Node server (no framework, run with `tsx`) that sits between visitors and WSPR.live.
+It is not a SQL passthrough: it exposes typed endpoints (`/api/stats`, `/api/spots`, `/api/call`) and builds
+every query itself from whitelisted windows and sanitized callsigns. It caches in memory with a TTL aligned to
+WSPR cycles, coalesces identical in-flight requests, serves stale data when WSPR.live fails or rate limits,
+and rate limits per IP.
+
+```sh
+npm run dev:full          # API on :8787 plus Vite on :5173 using it (VITE_API_BASE=http://localhost:8787)
+npm run dev               # no server: the browser queries WSPR.live directly
+```
+
+Deploy as a single process: build the client with the proxy base URL, then start the server, which also serves `dist/`.
+
+```sh
+VITE_API_BASE= npm run build   # empty = same origin; or set VITE_API_BASE=https://api.example.com
+npm start                      # PORT=8787 by default
+```
+
+| Variable | Where | Meaning |
+| --- | --- | --- |
+| `VITE_API_BASE` | build time | Proxy base URL. Unset: direct WSPR.live. Empty string does the same, so for same-origin use set it to the site URL. |
+| `PORT` | server | Listen port (default 8787) |
+| `CORS_ORIGIN` | server | `Access-Control-Allow-Origin` value (default `*`) |
+| `TRUST_PROXY` | server | `1` to read the client IP from `X-Forwarded-For` (behind nginx, Caddy, etc.) |
+| `RATE_LIMIT` | server | Requests per minute per IP (default 120) |
+| `STATIC_DIR` | server | Built client to serve (default `dist/`) |
+
 ## Features
 
 - Globe with arcs colored by band; brightness follows SNR; new arcs draw in with a ping at the receiver.

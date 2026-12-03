@@ -1,5 +1,4 @@
-import { fetchSpots, fetchStats, planSampling, WINDOWS, ApiError, type Spot, type TimeWindow, type WindowStats } from './api';
-import { KNOWN_BANDS } from './bands';
+import { fetchSpots, fetchStats, WINDOWS, ApiError, type Spot, type TimeWindow, type WindowStats } from './api';
 
 const CYCLE_MS = 120000;
 const POLL_OFFSET_MS = 30000; // spots land a little after their 2-minute slot ends
@@ -98,8 +97,7 @@ export class Poller {
     try {
       const stats = await fetchStats(win, signal);
       if (mine !== this.gen) return;
-      stats.bands = stats.bands.filter((b) => KNOWN_BANDS.has(b.band));
-      const spots = await fetchSpots(win, planSampling(stats.bands), signal);
+      const spots = await fetchSpots(win, stats.bands, signal);
       if (mine !== this.gen) return;
       this.needsFull = false;
       this.failures = 0;

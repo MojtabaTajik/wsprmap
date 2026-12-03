@@ -7,6 +7,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "server": "tsx server/index.ts",
+    "start": "tsx server/index.ts",
+    "dev:full": "concurrently -k -n api,web -c cyan,magenta \"tsx watch server/index.ts\" \"VITE_API_BASE=http://localhost:8787 vite\"",
     "test": "vitest run"
   },
   "dependencies": {
@@ -15,13 +18,16 @@
     "globe.gl": "^2.46.2",
     "three": "^0.187.0",
     "topojson-client": "^3.1.0",
+    "tsx": "^4.23.15",
     "world-atlas": "^2.0.2"
   },
   "devDependencies": {
     "@types/geojson": "^7946.0.16",
+    "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
     "@types/topojson-client": "^3.1.5",
     "@types/topojson-specification": "^1.0.5",
+    "concurrently": "^10.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"

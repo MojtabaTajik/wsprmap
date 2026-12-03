@@ -1,0 +1,142 @@
+import { describe, expect, it, vi } from 'vitest';
+import { Cache, cycleExpiry } from './cache';
+import { createRateLimiter } from './ratelimit';
+import { createApp, type Upstream } from './app';
+import { ApiError } from '../src/upstream';
+
+describe('cycleExpiry', () => {
+  it('expires at the next poll point, at least 20 s away', () => {
+    const t = Date.parse('2026-12-03T20:00:00Z');
+    expect(cycleExpiry(t)).toBe(Date.parse('2026-12-03T20:00:30Z'));
+    expect(cycleExpiry(t + 15_000)).toBe(Date.parse('2026-12-03T20:02:30Z'));
+    expect(cycleExpiry(t + 40_000, 3)).toBe(Date.parse('2026-12-03T20:06:30Z'));
+  });
+});
+
+describe('Cache', () => {
+  it('coalesces concurrent loads and serves hits', async () => {
+    const c = new Cache();
+    const load = vi.fn(async () => 42);
+    const [a, b] = await Promise.all([c.get('k', (n) => n + 1000, load), c.get('k', (n) => n + 1000, load)]);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect([a.value, b.value]).toEqual([42, 42]);
+    expect((await c.get('k', (n) => n + 1000, load)).status).toBe('HIT');
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+  it('serves stale data when the loader fails, and throws when nothing is cached', async () => {
+    let t = 0;
+    const c = new Cache({ now: () => t });
+    await c.get('k', (n) => n + 1000, async () => 'old');
+    t = 5000;
+    const r = await c.get('k', (n) => n + 1000, async () => {
+      throw new Error('boom');
+    });
+    expect(r).toMatchObject({ value: 'old', status: 'STALE' });
+    await expect(c.get('other', (n) => n + 1000, async () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
+  });
+  it('stops serving stale after staleMs', async () => {
+    let t = 0;
+    const c = new Cache({ now: () => t, staleMs: 10_000 });
+    await c.get('k', (n) => n + 1000, async () => 'old');
+    t = 50_000;
+    await expect(c.get('k', (n) => n + 1000, async () => Promise.reject(new Error('boom')))).rejects.toThrow();
+  });
+  it('evicts the oldest entry past maxEntries', async () => {
+    const c = new Cache({ maxEntries: 2 });
+    for (const k of ['a', 'b', 'c']) await c.get(k, (n) => n + 1000, async () => k);
+    expect(c.size).toBe(2);
+  });
+});
+
+describe('rate limiter', () => {
+  it('blocks past the limit and resets after the window', () => {
+    let t = 0;
+    const rl = createRateLimiter(2, 1000, () => t);
+    expect(rl('ip').ok).toBe(true);
+    expect(rl('ip').ok).toBe(true);
+    const third = rl('ip');
+    expect(third.ok).toBe(false);
+    expect(rl('other').ok).toBe(true);
+    t = 1001;
+    expect(rl('ip').ok).toBe(true);
+  });
+});
+
+const statsRows = { data: [[14, 100, 10, 20, 5000, 'AA1AA', 'BB2BB']], totals: [0, 100, 10, 20, 5000, 'AA1AA', 'BB2BB'] };
+const seriesRows = { data: [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6]] };
+const spotRow = [7, 1700000000, 14, 'AA1AA', 'IO91', 51, 0, 'BB2BB', 'FN31', 41, -73, -10, 37, 5000, 280, 60];
+
+function upstreamMock(): { fn: Upstream; sqls: string[] } {
+  const sqls: string[] = [];
+  const fn: Upstream = async (sql) => {
+    sqls.push(sql);
+    if (sql.includes('WITH TOTALS')) return statsRows;
+    if (sql.includes('toStartOfInterval')) return seriesRows;
+    return { data: [spotRow] };
+  };
+  return { fn, sqls };
+}
+const get = (app: ReturnType<typeof createApp>, path: string, ip = '1.1.1.1') => app.handle(new Request(`http://x${path}`), ip);
+
+describe('app', () => {
+  it('serves stats and spots, building SQL itself, and caches', async () => {
+    const u = upstreamMock();
+    const app = createApp({ upstream: u.fn });
+    const s = await get(app, '/api/stats?window=1h');
+    expect(s.status).toBe(200);
+    expect((await s.json()).total.count).toBe(100);
+    const sp = await get(app, '/api/spots?window=1h');
+    const body = await sp.json();
+    expect(body[0]).toMatchObject({ tx: 'AA1AA', rx: 'BB2BB', az: 280 });
+    const before = u.sqls.length;
+    const again = await get(app, '/api/spots?window=1h');
+    expect(again.headers.get('x-cache')).toBe('HIT');
+    expect(u.sqls.length).toBe(before); // stats were reused by the spot query, then both cached
+  });
+  it('rejects bad parameters and unknown routes without touching upstream', async () => {
+    const u = upstreamMock();
+    const app = createApp({ upstream: u.fn });
+    expect((await get(app, '/api/stats?window=99y')).status).toBe(400);
+    expect((await get(app, '/api/call?call=%27%3B%20DROP&window=1h')).status).toBe(400);
+    expect((await get(app, '/api/query?sql=select1')).status).toBe(404);
+    expect(u.sqls).toHaveLength(0);
+  });
+  it('sanitizes the callsign into the SQL it builds', async () => {
+    const u = upstreamMock();
+    const app = createApp({ upstream: u.fn });
+    const r = await get(app, "/api/call?call=k1abc'%20or%201=1&window=15m");
+    expect(r.status).toBe(200);
+    expect(u.sqls[0]).toContain("tx_sign = 'K1ABCOR11'");
+    expect(u.sqls[0]).not.toContain("or 1=1");
+  });
+  it('serves stale data when upstream fails, and maps upstream 429 to 503 with Retry-After', async () => {
+    let t = Date.parse('2026-12-03T20:00:00Z');
+    let fail = false;
+    const base = upstreamMock();
+    const app = createApp({
+      now: () => t,
+      upstream: async (sql, sig) => {
+        if (fail) throw new ApiError('rate', 429, 90000);
+        return base.fn(sql, sig);
+      },
+    });
+    await get(app, '/api/stats?window=15m');
+    t += 10 * 60_000;
+    fail = true;
+    const stale = await get(app, '/api/stats?window=15m');
+    expect(stale.status).toBe(200);
+    expect(stale.headers.get('x-cache')).toBe('STALE');
+    const cold = await get(app, '/api/stats?window=1h');
+    expect(cold.status).toBe(503);
+    expect(cold.headers.get('retry-after')).toBe('90');
+  });
+  it('rate limits per IP', async () => {
+    const app = createApp({ upstream: upstreamMock().fn, rateLimit: { max: 2, windowMs: 60000 } });
+    expect((await get(app, '/api/stats?window=15m', 'a')).status).toBe(200);
+    expect((await get(app, '/api/stats?window=15m', 'a')).status).toBe(200);
+    const blocked = await get(app, '/api/stats?window=15m', 'a');
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers.get('retry-after')).toBeTruthy();
+    expect((await get(app, '/api/stats?window=15m', 'b')).status).toBe(200);
+  });
+});
