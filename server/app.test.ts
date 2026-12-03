@@ -3,6 +3,7 @@ import { Cache, cycleExpiry } from './cache';
 import { createRateLimiter } from './ratelimit';
 import { createApp, type Upstream } from './app';
 import { ApiError } from '../src/upstream';
+import { createSemaphore } from './semaphore';
 
 describe('cycleExpiry', () => {
   it('expires at the next poll point, at least 20 s away', () => {
@@ -140,6 +141,27 @@ describe('app', () => {
     expect(u.sqls[0]).toContain('LIMIT 3000');
     expect((await get(app, '/api/station?call=k1abc&window=15m')).status).toBe(400);
   });
+  it('path endpoint: validates regions, runs one aggregate, caches for an hour, limits heavy use', async () => {
+    const sqls: string[] = [];
+    const app = createApp({
+      upstream: async (sql) => {
+        sqls.push(sql);
+        return { data: [[14, 7, 0, 12, -18], [14, 7, 1, 20, -15]] };
+      },
+    });
+    expect((await get(app, '/api/path?a=36,62,-10,30')).status).toBe(400);
+    expect((await get(app, '/api/path?a=36,62,-10,30&b=0,5,0,0')).status).toBe(400);
+    expect(sqls).toHaveLength(0);
+    const ok = await get(app, '/api/path?a=36,62,-10,30&b=24,46,122,146');
+    expect(await ok.json()).toEqual([{ band: 14, hour: 7, dir: 0, n: 12, med: -18 }, { band: 14, hour: 7, dir: 1, n: 20, med: -15 }]);
+    expect(sqls).toHaveLength(1);
+    expect(sqls[0]).toContain('GROUP BY band, h, d');
+    const again = await get(app, '/api/path?a=36.2,62,-10,30&b=24,46,122,146'); // rounds to the same key
+    expect(again.headers.get('x-cache')).toBe('HIT');
+    let blocked = 0;
+    for (let i = 0; i < 12; i++) if ((await get(app, `/api/path?a=${i},${i + 5},0,10&b=24,46,122,146`, 'z')).status === 429) blocked++;
+    expect(blocked).toBeGreaterThan(0);
+  });
   it('rate limits per IP', async () => {
     const app = createApp({ upstream: upstreamMock().fn, rateLimit: { max: 2, windowMs: 60000 } });
     expect((await get(app, '/api/stats?window=15m', 'a')).status).toBe(200);
@@ -148,5 +170,21 @@ describe('app', () => {
     expect(blocked.status).toBe(429);
     expect(blocked.headers.get('retry-after')).toBeTruthy();
     expect((await get(app, '/api/stats?window=15m', 'b')).status).toBe(200);
+  });
+});
+
+describe('semaphore', () => {
+  it('never runs more than max tasks at once', async () => {
+    const run = createSemaphore(2);
+    let active = 0;
+    let peak = 0;
+    const task = async () => {
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise((r) => setTimeout(r, 5));
+      active--;
+    };
+    await Promise.all(Array.from({ length: 6 }, () => run(task)));
+    expect(peak).toBe(2);
   });
 });

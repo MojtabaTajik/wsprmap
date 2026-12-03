@@ -1,0 +1,87 @@
+import { describe, expect, it } from 'vitest';
+import { boxFromLocator, buildGrid, cellColor, locatorPrefix } from './path';
+import { boxParam, parseBox, parsePath, pathSql, type PathRow } from './sql';
+import { fromCartesian, toCartesian } from './geo';
+
+describe('locators', () => {
+  it('derives field and square prefixes from a point', () => {
+    expect(locatorPrefix(51.5, 6.9, 2)).toBe('JO');
+    expect(locatorPrefix(51.5, 6.9, 4)).toBe('JO31');
+    expect(locatorPrefix(41, -73, 4)).toBe('FN31');
+    expect(locatorPrefix(-33.9, 151.2, 2)).toBe('QF');
+  });
+  it('turns prefixes into boxes that contain the originating point', () => {
+    expect(boxFromLocator('jo')?.box).toEqual({ latMin: 50, latMax: 60, lonMin: 0, lonMax: 20 });
+    expect(boxFromLocator('JO31')?.box).toEqual({ latMin: 51, latMax: 52, lonMin: 6, lonMax: 8 });
+    expect(boxFromLocator('ZZ')).toBeNull();
+    expect(boxFromLocator('JO3')).toBeNull();
+    expect(boxFromLocator("JO' OR 1")).toBeNull();
+  });
+  it('round-trips globe coordinates', () => {
+    const [x, y, z] = toCartesian(48.2, -122.7, 100);
+    const p = fromCartesian(x, y, z);
+    expect(p.lat).toBeCloseTo(48.2, 4);
+    expect(p.lon).toBeCloseTo(-122.7, 4);
+    const q = fromCartesian(...toCartesian(-30, 179, 100));
+    expect(q.lon).toBeCloseTo(179, 4);
+  });
+});
+
+describe('path query', () => {
+  const eu = { latMin: 36, latMax: 62, lonMin: -10, lonMax: 30 };
+  const oc = { latMin: -48, latMax: -10, lonMin: 110, lonMax: -170 }; // wraps the antimeridian
+  it('is one aggregate over both directions, filtered by boxes, never raw rows', () => {
+    const sql = pathSql(eu, oc);
+    expect(sql).toContain('GROUP BY band, h, d');
+    expect(sql).toContain('toHour(time)');
+    expect(sql).toContain('INTERVAL 30 DAY');
+    expect(sql).toContain('distance > 0');
+    expect(sql).not.toContain('LIMIT');
+    expect(sql).toContain('(rx_lon >= 110 OR rx_lon <= -170)');
+    expect(sql).toContain('tx_lat BETWEEN 36 AND 62');
+  });
+  it('validates and rounds box parameters', () => {
+    expect(parseBox('36,62,-10,30')).toEqual(eu);
+    expect(parseBox('35.6,62.4,-10.2,30.4')).toEqual({ latMin: 36, latMax: 62, lonMin: -10, lonMax: 30 });
+    expect(boxParam(eu)).toBe('36,62,-10,30');
+    for (const bad of [null, '', '1,2,3', '62,36,0,10', '0,95,0,10', '0,10,0,200', '0,10,5,5', "0,10,0,1;DROP", 'a,b,c,d', '0,10,0,10,5']) expect(parseBox(bad)).toBeNull();
+  });
+  it('parses rows and drops unknown bands', () => {
+    const rows = parsePath({ data: [[14, 7, 0, 12, -18.5], [2301, 7, 0, 5, -10], [14, 30, 0, 1, -1], [14, 8, 1, 0, -5]] });
+    expect(rows).toEqual([{ band: 14, hour: 7, dir: 0, n: 12, med: -18.5 }]);
+  });
+});
+
+describe('heatmap grid', () => {
+  const rows: PathRow[] = [
+    { band: 14, hour: 7, dir: 0, n: 100, med: -20 },
+    { band: 14, hour: 7, dir: 1, n: 300, med: -10 },
+    { band: 14, hour: 8, dir: 0, n: 2, med: -5 },
+    { band: 7, hour: 22, dir: 1, n: 10, med: -25 },
+  ];
+  it('picks a direction or sums both', () => {
+    const ab = buildGrid(rows, 'ab', 'count');
+    expect(ab.total).toBe(102);
+    expect(ab.rows.map((r) => r.band)).toEqual([14]);
+    expect(buildGrid(rows, 'ba', 'count').rows.map((r) => r.band)).toEqual([7, 14]);
+    const both = buildGrid(rows, 'both', 'count');
+    expect(both.total).toBe(412);
+    expect(both.rows[1].cells[7]?.n).toBe(400);
+  });
+  it('count-weights the median SNR across directions and ignores thin cells', () => {
+    const g = buildGrid(rows, 'both', 'snr');
+    const cell = g.rows.find((r) => r.band === 14)!.cells[7]!;
+    expect(cell.med).toBeCloseTo((-20 * 100 + -10 * 300) / 400);
+    expect(g.rows.find((r) => r.band === 14)!.cells[8]).toBeNull(); // 2 spots < 3
+  });
+  it('scales count intensity logarithmically to the busiest cell', () => {
+    const g = buildGrid(rows, 'both', 'count');
+    const busy = g.rows[1].cells[7]!;
+    expect(busy.intensity).toBe(1);
+    expect(g.rows[1].cells[8]!.intensity).toBeLessThan(0.5);
+  });
+  it('colors cells from the band color', () => {
+    expect(cellColor(14, 1)).toBe('rgb(61,220,151)');
+    expect(cellColor(14, 0)).not.toBe(cellColor(14, 1));
+  });
+});

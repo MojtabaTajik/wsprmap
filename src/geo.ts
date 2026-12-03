@@ -97,3 +97,12 @@ export function circlePoints(lat: number, lon: number, distKm: number, n = 128, 
   }
   return out;
 }
+
+/** Inverse of toCartesian. */
+export function fromCartesian(x: number, y: number, z: number): { lat: number; lon: number } {
+  const r = Math.hypot(x, y, z) || 1;
+  const lat = Math.asin(Math.max(-1, Math.min(1, y / r))) / D2R;
+  let lon = 90 - Math.atan2(z, x) / D2R;
+  lon = ((((lon + 180) % 360) + 360) % 360) - 180;
+  return { lat, lon };
+}

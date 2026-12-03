@@ -188,3 +188,63 @@ export function parseActivity(res: { data: unknown[][] }): Activity {
   const trimmed = rows.length > 4 ? rows.slice(1, -1) : rows;
   return { start: trimmed.map((r) => r[0]), counts: trimmed.map((r) => r[1]) };
 }
+
+// ---- Path explorer ----
+
+export interface Box {
+  latMin: number;
+  latMax: number;
+  lonMin: number;
+  lonMax: number;
+}
+
+const num = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0+$/, '').replace(/\.$/, ''));
+
+/** Longitude test. A box with lonMin > lonMax wraps across the antimeridian. */
+function boxCond(p: 'tx' | 'rx', b: Box): string {
+  const lon = b.lonMin <= b.lonMax ? `${p}_lon BETWEEN ${num(b.lonMin)} AND ${num(b.lonMax)}` : `(${p}_lon >= ${num(b.lonMin)} OR ${p}_lon <= ${num(b.lonMax)})`;
+  return `(${p}_lat BETWEEN ${num(b.latMin)} AND ${num(b.latMax)} AND ${lon})`;
+}
+
+export const PATH_DAYS = 30;
+
+/**
+ * One aggregate over both directions: band x UTC hour x direction (0 = A to B, 1 = B to A).
+ * Only numbers from `Box` reach the SQL, and they are validated by parseBox.
+ */
+export function pathSql(a: Box, b: Box, days = PATH_DAYS): string {
+  return `SELECT band, toHour(time) AS h, if(${boxCond('tx', a)}, 0, 1) AS d, count() AS n, quantile(0.5)(snr) AS med
+    FROM wspr.rx WHERE time > now() - INTERVAL ${Math.round(days)} DAY AND distance > 0
+    AND ((${boxCond('tx', a)} AND ${boxCond('rx', b)}) OR (${boxCond('tx', b)} AND ${boxCond('rx', a)}))
+    GROUP BY band, h, d ORDER BY band, h`;
+}
+
+export interface PathRow {
+  band: number;
+  hour: number;
+  dir: 0 | 1;
+  n: number;
+  med: number;
+}
+
+export function parsePath(res: { data: unknown[][] }): PathRow[] {
+  return res.data
+    .map((r) => ({ band: Number(r[0]), hour: Number(r[1]), dir: (Number(r[2]) ? 1 : 0) as 0 | 1, n: Number(r[3]), med: Number(r[4]) }))
+    .filter((r) => KNOWN_BANDS.has(r.band) && r.hour >= 0 && r.hour < 24 && r.n > 0);
+}
+
+/** "latMin,latMax,lonMin,lonMax" as whole degrees (rounded, so the cache key space stays small). */
+export function boxParam(b: Box): string {
+  return [b.latMin, b.latMax, b.lonMin, b.lonMax].map(Math.round).join(',');
+}
+
+export function parseBox(text: string | null): Box | null {
+  if (!text) return null;
+  const parts = text.split(',');
+  if (parts.length !== 4 || !parts.every((p) => /^-?\d{1,3}(\.\d+)?$/.test(p))) return null;
+  const [latMin, latMax, lonMin, lonMax] = parts.map((p) => Math.round(Number(p)));
+  if (![latMin, latMax].every((v) => v >= -90 && v <= 90) || ![lonMin, lonMax].every((v) => v >= -180 && v <= 180)) return null;
+  if (latMin >= latMax) return null;
+  if (lonMin === lonMax) return null;
+  return { latMin, latMax, lonMin, lonMax };
+}

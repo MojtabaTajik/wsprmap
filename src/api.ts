@@ -8,11 +8,17 @@ import {
   buildSpotsSql,
   callSpotsSql,
   STATION_LIMIT,
+  parseBox,
+  boxParam,
+  parsePath,
+  pathSql,
   parseStats,
   planSampling,
   sanitizeCall,
   seriesSql,
   toSpot,
+  type Box,
+  type PathRow,
   type Spot,
   type TimeWindow,
   type WindowStats,
@@ -87,4 +93,21 @@ export async function fetchStationSpots(call: string, win: TimeWindow, signal?: 
     ? await proxyGet<Spot[]>('/api/station', { call: c, window: win.id }, signal)
     : (await query(callSpotsSql(c, win.minutes, STATION_LIMIT), signal)).data.map(toSpot);
   return spots.filter((s) => KNOWN_BANDS.has(s.band));
+}
+
+const pathCache = new Map<string, { at: number; rows: PathRow[] }>();
+
+/** Band x hour x direction aggregate between two regions over 30 days. Cached for 10 minutes in the page. */
+export async function fetchPath(a: Box, b: Box, signal?: AbortSignal): Promise<PathRow[]> {
+  const key = `${boxParam(a)}|${boxParam(b)}`;
+  const hit = pathCache.get(key);
+  if (hit && Date.now() - hit.at < 600000) return hit.rows;
+  const ra = parseBox(boxParam(a));
+  const rb = parseBox(boxParam(b));
+  if (!ra || !rb) throw new ApiError('That region is not valid');
+  const rows = usingProxy
+    ? await proxyGet<PathRow[]>('/api/path', { a: boxParam(ra), b: boxParam(rb) }, signal)
+    : parsePath(await query(pathSql(ra, rb), signal, { retries: [], timeoutMs: 60000 }));
+  pathCache.set(key, { at: Date.now(), rows });
+  return rows;
 }

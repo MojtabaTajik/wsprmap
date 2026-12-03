@@ -1,7 +1,7 @@
 import Globe, { type GlobeInstance } from 'globe.gl';
 import * as THREE from 'three';
 import { bandInfo, hexToRgb } from './bands';
-import { arcPoints, circlePoints, GLOBE_RADIUS, subsolarPoint, toCartesian } from './geo';
+import { arcPoints, circlePoints, fromCartesian, GLOBE_RADIUS, subsolarPoint, toCartesian } from './geo';
 import { makeEarthMaterial, makeEarthTexture } from './earth';
 import type { Spot } from './api';
 
@@ -141,6 +141,7 @@ export class WsprGlobe {
   private pointer = { x: 0, y: 0, inside: false };
   private down = { x: 0, y: 0 };
   private lastHover: Hover = null;
+  private surfacePick: ((lat: number, lon: number) => void) | null = null;
 
   constructor(
     container: HTMLElement,
@@ -235,6 +236,11 @@ export class WsprGlobe {
     dom.addEventListener('pointerdown', (e) => (this.down = { x: e.clientX, y: e.clientY }));
     dom.addEventListener('pointerup', (e) => {
       if (Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) > 5) return;
+      if (this.surfacePick) {
+        const p = this.surfacePoint(e.clientX, e.clientY);
+        if (p) this.surfacePick(p.lat, p.lon);
+        return;
+      }
       const h = this.pick();
       if (h?.kind === 'station') this.hooks.onSelect(h.station.call);
       else if (h?.kind === 'arc') this.hooks.onSelect(this.spots[h.index].tx);
@@ -538,7 +544,7 @@ export class WsprGlobe {
       h === this.lastHover ||
       (h && this.lastHover && h.kind === this.lastHover.kind && (h.kind === 'station' ? h.station === (this.lastHover as typeof h).station : h.index === (this.lastHover as typeof h).index));
     this.lastHover = h;
-    this.el.style.cursor = h ? 'pointer' : '';
+    this.el.style.cursor = this.surfacePick ? 'crosshair' : h ? 'pointer' : '';
     if (!same || h) {
       const r = this.el.getBoundingClientRect();
       this.hooks.onHover(h, this.pointer.x + r.left, this.pointer.y + r.top);
@@ -583,6 +589,21 @@ export class WsprGlobe {
       if (d < bestD) ((bestD = d), (best = { kind: 'arc', index: i }));
     });
     return best;
+  }
+
+  /** While set, a click on the globe reports its lat/lon instead of selecting stations. Pass null to stop. */
+  setSurfacePicker(cb: ((lat: number, lon: number) => void) | null) {
+    this.surfacePick = cb;
+    this.el.style.cursor = cb ? 'crosshair' : '';
+  }
+
+  private surfacePoint(clientX: number, clientY: number): { lat: number; lon: number } | null {
+    const r = this.el.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.globe.camera());
+    const hit = ray.ray.intersectSphere(new THREE.Sphere(new THREE.Vector3(), GLOBE_RADIUS), new THREE.Vector3());
+    return hit ? fromCartesian(hit.x, hit.y, hit.z) : null;
   }
 
   getSpot(i: number): Spot | undefined {

@@ -2,6 +2,9 @@ import { ApiError, type JsonCompact } from '../src/upstream';
 import {
   activitySql,
   parseActivity,
+  parseBox,
+  parsePath,
+  pathSql,
   bandsSql,
   buildSpotsSql,
   callSpotsSql,
@@ -20,6 +23,7 @@ import { KNOWN_BANDS } from '../src/bands';
 import { SPOT_BUDGET } from '../src/config';
 import { Cache, cycleExpiry } from './cache';
 import { createRateLimiter } from './ratelimit';
+import { createSemaphore } from './semaphore';
 
 export type Upstream = (sql: string, signal?: AbortSignal) => Promise<JsonCompact>;
 
@@ -31,6 +35,8 @@ export interface AppOptions {
 }
 
 export class BadRequest extends Error {}
+
+const boxKey = (b: { latMin: number; latMax: number; lonMin: number; lonMax: number }) => `${b.latMin},${b.latMax},${b.lonMin},${b.lonMax}`;
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', ...headers } });
@@ -54,6 +60,8 @@ function callParam(q: URLSearchParams): string {
 }
 
 interface Endpoint<P> {
+  /** Stricter per-IP limit for expensive endpoints. */
+  limit?: { max: number; windowMs: number };
   parse(q: URLSearchParams): P;
   key(p: P): string;
   expiry(p: P): (now: number) => number;
@@ -78,6 +86,7 @@ export function createApp(opts: AppOptions) {
   };
 
   const run = <P>(e: Endpoint<P>) => ({
+    limiter: e.limit ? createRateLimiter(e.limit.max, e.limit.windowMs, now) : undefined,
     run: async (p: P) => (await cache.get(e.key(p), e.expiry(p), () => e.load(p, ctx) as Promise<never>)).value,
     handle: async (q: URLSearchParams) => {
       const p = e.parse(q);
@@ -140,12 +149,27 @@ export function createApp(opts: AppOptions) {
     },
   });
 
-  const routes: Record<string, { handle: (q: URLSearchParams) => Promise<{ value: unknown; status: string; age: number }> }> = {
+  const heavy = createSemaphore(2);
+  const path = run<{ a: ReturnType<typeof parseBox> & object; b: ReturnType<typeof parseBox> & object }>({
+    limit: { max: 10, windowMs: 60000 },
+    parse: (q) => {
+      const a = parseBox(q.get('a'));
+      const b = parseBox(q.get('b'));
+      if (!a || !b) throw new BadRequest('Invalid region. Use a=latMin,latMax,lonMin,lonMax and the same for b.');
+      return { a, b };
+    },
+    key: (p) => `path:${boxKey(p.a)}|${boxKey(p.b)}`,
+    expiry: () => (t) => t + 60 * 60000,
+    load: (p) => heavy(async () => parsePath(await upstream(pathSql(p.a, p.b)))),
+  });
+
+  const routes: Record<string, { limiter?: ReturnType<typeof createRateLimiter>; handle: (q: URLSearchParams) => Promise<{ value: unknown; status: string; age: number }> }> = {
     '/api/stats': stats,
     '/api/spots': spots,
     '/api/call': call,
     '/api/station': station,
     '/api/activity': activity,
+    '/api/path': path,
   };
 
   async function handle(req: Request, ip: string): Promise<Response> {
@@ -159,6 +183,9 @@ export function createApp(opts: AppOptions) {
 
     const rl = limit(ip);
     if (!rl.ok) return json({ error: 'Too many requests. Slow down a little.' }, 429, { ...cors, 'retry-after': String(rl.retryAfterSec) });
+
+    const strict = route.limiter?.(ip);
+    if (strict && !strict.ok) return json({ error: 'Too many path queries. Try again in a moment.' }, 429, { ...cors, 'retry-after': String(strict.retryAfterSec) });
 
     try {
       const r = await route.handle(url.searchParams);
