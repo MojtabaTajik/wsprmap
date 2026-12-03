@@ -16,7 +16,7 @@ npm test         # unit tests (sampling, geometry, sun position)
 ## Cache proxy (optional)
 
 `server/` is a small Node server (no framework, run with `tsx`) that sits between visitors and WSPR.live.
-It is not a SQL passthrough: it exposes typed endpoints (`/api/stats`, `/api/spots`, `/api/call`) and builds
+It is not a SQL passthrough: it exposes typed endpoints (`/api/stats`, `/api/spots`, `/api/call`, `/api/station`, `/api/stationagg`, `/api/activity`, `/api/path`, `/api/balloon`) and builds
 every query itself from whitelisted windows and sanitized callsigns. It caches in memory with a TTL aligned to
 WSPR cycles, coalesces identical in-flight requests, serves stale data when WSPR.live fails or rate limits,
 and rate limits per IP.
@@ -44,12 +44,51 @@ npm start                      # PORT=8787 by default
 
 ## Features
 
+**Explore**
 - Globe with arcs colored by band; brightness follows SNR; new arcs draw in with a ping at the receiver.
-- Windows: 15m, 1h, 6h, 24h. Live mode refreshes on WSPR cycles (every 2 min for 15m/1h, every 6 min for 6h/24h). Click the Live pill to pause.
-- Band chips with counts and share bars. Click toggles a band, Shift/Alt-click solos it.
-- Stats: spots, unique TX/RX, longest path, activity sparkline.
-- Hover stations or arcs for details; click a station (or feed row) to follow its TX and RX paths.
-- Callsign search (press `/`). If the call is not in the sampled set, it is looked up in the window.
+  Click or tap an arc (or a feed row) to pin a card with grids, SNR, distance, bearing and power.
+- Windows: 15 min, 1 h, 6 h, 24 h. Live mode refreshes on WSPR cycles. Click the Live pill to pause.
+- Band table: spots, longest path and a paths status per band (DX when 3 or more transmitters were heard over
+  3,000 km). Click hides a band, double-click or the `only` button shows just that one, and pointing at a row
+  previews it alone.
+- Stats exclude callsigns starting with 0, 1 or Q (balloon telemetry and false decodes) from "longest path".
+- The hero line says how many of the window's spots are drawn (an even sample per band). Totals are exact.
+- Callsign search (press `/`), a `km | mi` toggle, a UTC clock, and a `?` card that explains the picture.
+- The URL hash keeps the window, the solo band and the selected callsign (`#w=1h&b=14&c=VK6XT`), so a view can be shared.
+
+**Station** (callsign saved on this device only). Who heard you and who you heard, over 6 h, 24 h or 7 d.
+Totals, best DX and per-band counts come from a server-side aggregate (`/api/stationagg`), so they are exact even
+when more than 3,000 spots exist. The globe, feed and polar plot use the latest 3,000 spots, and the panel says so.
+
+**Space weather strip.** SFI and Kp from NOAA SWPC (fetched by the browser), plus spots per hour. Context only.
+
+**Path explorer** (button in the controls). Band by UTC hour between two regions over 30 days, one aggregate query.
+Brightness is a single hue (lightness carries the value); the current UTC hour is marked. Blank cells cannot tell a
+closed path from no transmitters, so each filled cell reports how many transmitters were heard.
+
+**Balloon tracker.** Enter a pico balloon callsign and band (optionally the two-character channel id, such as `06` or `Q6`).
+It finds the regular WSPR message and the telemetry message two minutes later, decodes position, altitude, speed,
+temperature and battery voltage, draws the track with altitude as height above the surface, and shows a card with the latest fix.
+
+### Balloon protocol: what is verified
+
+Implemented from the QRP Labs U4B and Traquito "Basic Telemetry" documents (`src/balloon.ts`).
+
+- Verified: the decoder reproduces the Traquito published example exactly (`0Y6RLQ EI27 33` gives grid56 `XS`, 12,360 m,
+  -28 C, 3.35 V, 72 kn, GPS valid), and encode and decode round-trip over 300 random messages.
+- Verified live: for KR4OGH (20m, 2026-12-03) the decoded speeds agree with the speeds implied by consecutive positions
+  (mean 69.3 kn reported against 69.9 kn from positions, over windows where speed was below the scale limit of 82 kn).
+  Other flights decoded to plausible altitudes (11,880 to 14,100 m). This is a consistency check, not ground truth from a tracker.
+- Not matched: the older QRP Labs S-4 example (`0C0QQE RG74 43`). Grid, altitude, speed and GPS agree, but the page lists
+  36 C and 3.8 V and the decoder gives 38 C and 4.85 V. The voltage encoding was revised after that page, and the temperature gap is unexplained.
+- Not specified in the sources I could read: the formula from a channel number (0 to 599) to start minute and frequency segment.
+  So the form takes the callsign and band, finds the start minute from the callsign's own spots, and uses the optional
+  `id13` (callsign characters 1 and 3) only to narrow which telemetry callsigns count. It does not accept a channel number.
+- Extended telemetry (user-defined, GPS and tracker fields) is not decoded; such messages are skipped.
+- Position is the centre of a 6-character grid square (about 4.6 by 2.3 km at mid-latitudes), shown as a point.
+- Matching uses the receiver and a 12 Hz frequency tolerance between the two messages. A callsign that is not a balloon can match
+  another flight by chance; the track keeps only the dominant channel id and drops jumps faster than 700 km/h, and a card with
+  fewer than 3 fixes is marked low confidence. Voltage below 3.0 V is read as 2.0 to 2.95 V plus 2 V (Traquito clamps instead).
 
 ## How it stays light on the server and the browser
 
@@ -62,13 +101,17 @@ npm start                      # PORT=8787 by default
 ## Layout
 
 ```
-src/api.ts      queries, retry/backoff, sampling plan
-src/globe.ts    globe.gl scene, arc/station/ping layers, picking
-src/earth.ts    dotted-land texture and day/night globe shader
-src/geo.ts      projection, great-circle arcs, subsolar point
-src/bands.ts    band names and palette
-src/main.ts     state, polling, panels, search, feed
-src/format.ts   number/time formatting
+src/sql.ts       pure SQL builders and row parsers, shared with the server
+src/api.ts       client queries (direct or through the proxy)
+src/globe.ts     globe.gl scene, arc/station/ping/track layers, picking
+src/balloon.ts   pico balloon telemetry decoder, matching and queries
+src/station.ts   My station summaries and polar plot maths
+src/path.ts      path explorer grid and color ramp
+src/space.ts     NOAA space weather parsing
+src/bands.ts     band names, palette and open/closed status
+src/main.ts      state, polling, panels, search, feed
+src/format.ts    number, time and unit formatting
+server/app.ts    proxy routes: stats, spots, call, station, stationagg, activity, path, balloon
 ```
 
 ## Known limits

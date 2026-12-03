@@ -26,9 +26,9 @@ describe('decodeBasic against published vectors', () => {
     expect(encodeBasic({ grid56: 'XS', altitudeM: 12360, tempC: -28, volts: 3.35, speedKn: 72, gpsValid: true }, '06')).toEqual({ call: '0Y6RLQ', grid4: 'EI27', powerDbm: 33 });
   });
   it('matches the position, altitude, speed and GPS of the 2015 S-4 example (0C0QQE RG74 43)', () => {
-    // Source: qrp-labs.com/flights/s4.html. That page lists FN03IQ, 80 m, 0 m/s, GPS ok, but also 36 C and 3.8 V.
-    // Temperature and voltage are not asserted: voltage was reinterpreted since 2015, and the page's 36 C
-    // does not agree with its own packing formula (it unpacks to 38 C). See README, "Balloon tracker".
+    // Source: qrp-labs.com/flights/s4.html, a 2015 page that lists FN03IQ, 80 m, 0 m/s, GPS ok, 36 C and 3.8 V.
+    // The current decoder gives 38 C and 4.85 V for it, so temperature and voltage are NOT asserted: the 2015
+    // encoding is older than the current Traquito table, and the difference is unexplained (see README).
     const d = decodeBasic('0C0QQE', 'RG74', 43);
     expect(d.ok).toBe(true);
     if (d.ok) {
