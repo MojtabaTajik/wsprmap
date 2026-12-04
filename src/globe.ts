@@ -1,10 +1,18 @@
 import Globe, { type GlobeInstance } from 'globe.gl';
 import * as THREE from 'three';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { bandInfo, hexToRgb } from './bands';
 import { arcPoints, circlePoints, fromCartesian, GLOBE_RADIUS, subsolarPoint, toCartesian } from './geo';
 import { makeEarthMaterial, makeEarthTexture } from './earth';
 import type { Spot } from './api';
 
+// Point sprites are sized by perspective, so they would grow without bound when the camera is close.
+// The perspective factor (device px per aSize unit) is capped by uMaxScale, so size order is kept.
+const STATION_MAX_SCALE = 3; // stations and pings: at most 3 CSS px per aSize unit (2.2 to 5.4 gives 7 to 16 px)
+const MARK_MAX_SCALE = 2; // balloon fix dots (aSize 2.5, 5 px) and head (aSize 8, 16 px)
+const TRACK_LINE_PX = 3;
 const SEG = 40; // segments per arc
 const V = SEG + 1;
 const DIM = 0.07;
@@ -71,6 +79,7 @@ void main() {
 
 const pointVert = /* glsl */ `
 uniform float uScale;
+uniform float uMaxScale;
 attribute vec3 aColor;
 attribute float aSize;
 attribute float aState;
@@ -78,7 +87,7 @@ varying vec3 vColor; varying float vState;
 void main() {
   vColor = aColor; vState = aState;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  gl_PointSize = aSize * uScale / -mv.z * step(0.001, aState);
+  gl_PointSize = aSize * min(uScale / -mv.z, uMaxScale) * step(0.001, aState);
   gl_Position = projectionMatrix * mv;
 }`;
 
@@ -95,6 +104,7 @@ void main() {
 
 const pingVert = /* glsl */ `
 uniform float uScale;
+uniform float uMaxScale;
 uniform float uTime;
 attribute vec3 aColor;
 attribute float aBirth;
@@ -106,7 +116,7 @@ void main() {
   vK = k;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   float on = step(0.0, k) * step(k, 1.0) * step(0.5, aState);
-  gl_PointSize = (3.0 + 11.0 * k) * uScale / -mv.z * 0.9 * on;
+  gl_PointSize = (3.0 + 11.0 * k) * 0.9 * min(uScale / -mv.z, uMaxScale) * on;
   gl_Position = projectionMatrix * mv;
 }`;
 
@@ -119,6 +129,17 @@ void main() {
   gl_FragColor = vec4(vColor, ring * (1.0 - vK) * 0.9);
 }`;
 
+/** sRGB triples to linear triples (LineMaterial converts linear to sRGB on output; the point shader does not). */
+function toLinear(rgb: number[]): number[] {
+  const c = new THREE.Color();
+  const out: number[] = [];
+  for (let i = 0; i < rgb.length; i += 3) {
+    c.setRGB(rgb[i], rgb[i + 1], rgb[i + 2], THREE.SRGBColorSpace);
+    out.push(c.r, c.g, c.b);
+  }
+  return out;
+}
+
 export class WsprGlobe {
   readonly globe: GlobeInstance;
   private readonly el: HTMLElement;
@@ -126,6 +147,7 @@ export class WsprGlobe {
   private readonly arcMat: THREE.ShaderMaterial;
   private readonly stationMat: THREE.ShaderMaterial;
   private readonly pingMat: THREE.ShaderMaterial;
+  private readonly markMat: THREE.ShaderMaterial; // balloon head and fix dots
   private earthMat?: THREE.ShaderMaterial;
   private arcMesh: THREE.LineSegments | null = null;
   private stationPts: THREE.Points | null = null;
@@ -188,6 +210,7 @@ export class WsprGlobe {
     });
     controls.addEventListener('end', () => this.scheduleResume());
 
+    const dpr = () => renderer.getPixelRatio();
     const scale = () => (renderer.domElement.clientHeight * renderer.getPixelRatio()) / 2 / Math.tan((camera.fov * Math.PI) / 360);
     const common = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending } as const;
     this.arcMat = new THREE.ShaderMaterial({
@@ -199,13 +222,20 @@ export class WsprGlobe {
     this.stationMat = new THREE.ShaderMaterial({
       ...common,
       blending: THREE.NormalBlending,
-      uniforms: { uScale: { value: scale() } },
+      uniforms: { uScale: { value: scale() }, uMaxScale: { value: STATION_MAX_SCALE * dpr() } },
+      vertexShader: pointVert,
+      fragmentShader: pointFrag,
+    });
+    this.markMat = new THREE.ShaderMaterial({
+      ...common,
+      blending: THREE.NormalBlending,
+      uniforms: { uScale: { value: scale() }, uMaxScale: { value: MARK_MAX_SCALE * dpr() } },
       vertexShader: pointVert,
       fragmentShader: pointFrag,
     });
     this.pingMat = new THREE.ShaderMaterial({
       ...common,
-      uniforms: { uScale: { value: scale() }, uTime: { value: 0 } },
+      uniforms: { uScale: { value: scale() }, uTime: { value: 0 }, uMaxScale: { value: STATION_MAX_SCALE * dpr() } },
       vertexShader: pingVert,
       fragmentShader: pingFrag,
     });
@@ -225,6 +255,11 @@ export class WsprGlobe {
       const s = scale();
       this.stationMat.uniforms.uScale.value = s;
       this.pingMat.uniforms.uScale.value = s;
+      this.markMat.uniforms.uScale.value = s;
+      const d = dpr();
+      this.stationMat.uniforms.uMaxScale.value = STATION_MAX_SCALE * d;
+      this.markMat.uniforms.uMaxScale.value = MARK_MAX_SCALE * d;
+      this.pingMat.uniforms.uMaxScale.value = STATION_MAX_SCALE * d;
       requestAnimationFrame(tick);
     };
     tick();
@@ -523,7 +558,7 @@ export class WsprGlobe {
       this.track.children.forEach((c) => {
         const o = c as THREE.Mesh;
         o.geometry.dispose();
-        (o.material as THREE.Material).dispose();
+        if (o.material !== this.markMat) (o.material as THREE.Material).dispose();
       });
       this.track = null;
     }
@@ -546,21 +581,32 @@ export class WsprGlobe {
       if (i % 6 === 0) dropV.push(...pos(p, false), ...pos(p));
     });
     const group = new THREE.Group();
-    const lg = new THREE.BufferGeometry();
-    lg.setAttribute('position', new THREE.Float32BufferAttribute(lineV, 3));
-    lg.setAttribute('color', new THREE.Float32BufferAttribute(lineC, 3));
-    group.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false })));
+    const lg = new LineSegmentsGeometry();
+    lg.setPositions(lineV);
+    lg.setColors(toLinear(lineC));
+    const lm = new LineMaterial({ linewidth: TRACK_LINE_PX, vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false });
+    if (lineV.length) group.add(new LineSegments2(lg, lm));
     const dg = new THREE.BufferGeometry();
     dg.setAttribute('position', new THREE.Float32BufferAttribute(dropV, 3));
     group.add(new THREE.LineSegments(dg, new THREE.LineBasicMaterial({ color: 0xffe066, transparent: true, opacity: 0.18, depthWrite: false })));
+    // One dot per fix (colored by altitude) plus a larger gold head marker on the newest fix.
+    const n = points.length;
+    const dotV = new Float32Array(n * 3);
+    const dotC = new Float32Array(n * 3);
+    const dotS = new Float32Array(n).fill(2.5);
+    points.forEach((p, i) => {
+      const k = Math.min(1, p.alt / 14000);
+      dotV.set(pos(p), i * 3);
+      dotC.set([0, 1, 2].map((j) => low[j] + (high[j] - low[j]) * k), i * 3);
+    });
+    dotC.set(high, (n - 1) * 3);
+    dotS[n - 1] = 8;
     const head = new THREE.BufferGeometry();
-    head.setAttribute('position', new THREE.Float32BufferAttribute(pos(points[points.length - 1]), 3));
-    head.setAttribute('aColor', new THREE.Float32BufferAttribute(high, 3));
-    head.setAttribute('aSize', new THREE.Float32BufferAttribute([8], 1));
-    head.setAttribute('aState', new THREE.Float32BufferAttribute([1], 1));
-    const pts = new THREE.Points(head, this.stationMat);
-    pts.frustumCulled = false;
-    group.add(pts);
+    head.setAttribute('position', new THREE.BufferAttribute(dotV, 3));
+    head.setAttribute('aColor', new THREE.BufferAttribute(dotC, 3));
+    head.setAttribute('aSize', new THREE.BufferAttribute(dotS, 1));
+    head.setAttribute('aState', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1));
+    group.add(new THREE.Points(head, this.markMat));
     group.children.forEach((c) => ((c as THREE.Object3D).frustumCulled = false));
     this.track = group;
     scene.add(group);
