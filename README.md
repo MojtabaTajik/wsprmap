@@ -175,32 +175,91 @@ when more than 3,000 spots exist. The globe, feed and polar plot use the latest 
 Brightness is a single hue (lightness carries the value); the current UTC hour is marked. Blank cells cannot tell a
 closed path from no transmitters, so each filled cell reports how many transmitters were heard.
 
-**Balloon tracker.** Enter a pico balloon callsign and band (optionally the two-character channel id, such as `06` or `Q6`).
-It finds the regular WSPR message and the telemetry message two minutes later, decodes position, altitude, speed,
-temperature and battery voltage, draws the track with altitude as height above the surface, and shows a card with the latest fix.
+**Balloon tracker.** Enter a pico balloon callsign and band, and ideally the channel number (0 to 599) the tracker is set to.
+The channel gives the start minute, the frequency lane and the two-character channel id, so tracking is faster and more reliable;
+without it the start minute is found from the callsign's spots. The tracker pairs the regular WSPR message with the telemetry message two minutes later,
+decodes position, altitude, speed, temperature and battery voltage, draws the track with altitude as height above the surface, and shows a card with the latest fix.
+The period is the last 1, 3 or 7 days, or a range of UTC dates, so past flights can be viewed. A link in the style of the Traquito flight search opens a flight directly:
+`https://wsprmap.com/?band=20m&channel=7&callsign=KM4VXF&dtGte=2025-11-08&dtLte=2025-11-22`. The Balloon tab keeps the same state in the URL hash
+(`#v=balloon&call=KM4VXF&band=20m&channel=7&from=2025-11-08&to=2025-11-22`), so the address bar can be shared.
 
-### Balloon protocol: what is verified
+### Balloon protocol and checks
 
-Implemented from the QRP Labs U4B and Traquito "Basic Telemetry" documents (`src/balloon.ts`).
+Implemented from the QRP Labs U4B and Traquito "Basic Telemetry" documents (`src/balloon.ts`) and the Traquito channel scheme (`src/channel.ts`).
 
-- Verified: the decoder reproduces the Traquito published example exactly (`0Y6RLQ EI27 33` gives grid56 `XS`, 12,360 m,
-  -28 C, 3.35 V, 72 kn, GPS valid), and encode and decode round-trip over 300 random messages.
-- Verified live: for KR4OGH (20m, 2026-12-03) the decoded speeds agree with the speeds implied by consecutive positions
+**Channel map.** `channelDetails(band, channel)` returns the id13, the start minute and the 40 Hz lane for a band and a channel from 0 to 599.
+The channel scheme is Traquito's ([channel map help](https://traquito.github.io/channelmap/help/), [channels](https://traquito.github.io/pro/telemetry/channels/)).
+`src/channel.ts` is written from the layout those pages describe, not copied from any Traquito source file: Traquito's site code is published under
+"all rights reserved" terms, and the WsprEncoded library is AGPL-3.0, so neither can go into this MIT repository. The tests pin the example published on the
+[channel map API page](https://traquito.github.io/pro/telemetry/code/channelmap/) (20m, channel 123: id13 06, minute 4, 14097020 Hz) and three flights whose
+channel was confirmed on live data (10m channel 138, 20m channel 316, 30m channel 77).
+
+**Decoder against references.** The decoder was checked against SondeHub and Traquito tracks for five flights (GOL11/SQ9GOL on 10m, KJ6MEL-6 on 20m, KJ6MEL-107 on 30m,
+WF9DHS-253 on 20m, AE4ZZ-30 on 20m). Across 101 matched fixes, position, altitude and speed were identical to the references. The temperature and voltage
+differences come from the references' own calibration: SondeHub's sp0lnd reports temperature 1 degree C low, and the goltech tracker uses the old `3.00 + 0.05 * index`
+voltage mapping. `src/balloon.real.test.ts` repeats the position and altitude comparison on recorded WSPR.live rows. `npx tsx scripts/balloon-fixtures.mts` records them again (about 20 queries); the tests only answer the exact SQL that was recorded, so a change to a query needs new fixtures.
+For KM4VXF (20m, channel 7, 2025-11-08 to 2025-11-22) 33 of the 34 telemetry rows of the Traquito dashboard were decoded with the same altitude (within 0.5 ft of rounding),
+the same temperature (within 0.4 F), the same voltage and the same speed.
+
+Other published checks:
+
+- The decoder reproduces the Traquito published example exactly (`0Y6RLQ EI27 33` gives grid56 `XS`, 12,360 m, -28 C, 3.35 V, 72 kn, GPS valid),
+  and encode and decode round-trip over 300 random messages.
+- For KR4OGH (20m, 2026-12-03) the decoded speeds agree with the speeds implied by consecutive positions
   (mean 69.3 kn reported against 69.9 kn from positions, over windows where speed was below the scale limit of 82 kn).
-  Other flights decoded to plausible altitudes (11,880 to 14,100 m). This is a consistency check, not ground truth from a tracker.
 - S-4 example (`0C0QQE RG74 43`, qrp-labs.com/flights/s4.html, 2015): grid, altitude, speed and GPS agree, and the decoder gives
-  38 C and 4.85 V against the page's 36 C and 3.8 V. The difference is explained: the page's 36 C contradicts its own formula
-  (index 88 is 38 C), and its voltage used the old `3.00 + 0.05 * index` mapping (3.85 V, shown as 3.8 V), where the current U4B
-  mapping gives 4.85 V. The test asserts 38 C and 4.85 V, and checks voltage indexes computed by hand from `((V-3)/0.05+20)%40`.
-- Not covered by the published U4B and Traquito descriptions: the formula from a channel number (0 to 599) to start minute and frequency segment.
-  So the form takes the callsign and band, finds the start minute from the callsign's own spots, and uses the optional
-  `id13` (callsign characters 1 and 3) only to narrow which telemetry callsigns count. It does not accept a channel number.
-- Extended telemetry (user-defined, GPS and tracker fields) is not decoded; such messages are skipped.
+  38 C and 4.85 V against the page's 36 C and 3.8 V. The page's 36 C contradicts its own formula (index 88 is 38 C), and its voltage used the old mapping.
+
+**How tracking works.**
+
+- With a channel, the regular query reads only that start minute, and the telemetry query reads only that minute plus two and the channel's id13.
+  Without one, the regular query reads all minutes. Every even minute with at least 3 distinct transmit times is a candidate, one telemetry query covers all candidates
+  (limited to receivers that heard the callsign), and the minute with the most decoded fixes is used. A callsign that flies several balloons on one band (KJ6MEL on 20m
+  has four start minutes) cannot be told apart this way, so the card lists the other minutes and asks for the channel.
+- A telemetry message belongs to the flight when a receiver reported both messages within 12 Hz of each other. Calibration errors are the same for both messages,
+  so a receiver that is 169 Hz off still matches. The query has no frequency window; a regular message outside the lane counts when its receiver also reported
+  telemetry that matches it.
+- Without an id13, the first pass finds the dominant id13 and a second pass over the same rows keeps only that id13, so other flights' telemetry cannot take slots.
+- With the id13 known (from the channel, the form, or the first pass), a slot where no receiver heard both messages still gives a fix when it holds exactly one in-lane
+  telemetry message. The track marks these fixes (`single`).
+- Telemetry heard without its regular message has no 4-character grid. It is placed on the grid of the nearest fix within 10 minutes: of the 3 x 3 grids around that fix,
+  the one whose position is nearest, accepted only within 45 km. Grids are more than 100 km apart, so only one can fit. These fixes are marked `anchored`. On GOL11,
+  6 such positions matched SondeHub exactly.
+- The track keeps the dominant channel id and drops jumps faster than 700 km/h. A card with fewer than 3 fixes is marked low confidence.
+- A temperature index of 90 or 91 is above the 39 C top of the scale. Position and altitude of such a message are valid, so the fix is kept and the temperature shows as "40 C or more".
+- Voltage index 0 to 19 is read as 4.00 to 4.95 V and 20 to 39 as 3.00 to 3.95 V (the voltage table runs 2.0 to 3.95 V and wraps, and Traquito selects the 3.0 to 4.95 V window).
 - Position is the centre of a 6-character grid square (about 6.5 by 4.6 km at mid-latitudes), shown as a point.
-- Matching uses the receiver and a 12 Hz frequency tolerance between the two messages. A callsign that is not a balloon can match
-  another flight by chance; the track keeps only the dominant channel id and drops jumps faster than 700 km/h, and a card with
-  fewer than 3 fixes is marked low confidence. Voltage index 0 to 19 is read as 4.00 to 4.95 V and 20 to 39 as 3.00 to 3.95 V. The wrapped half follows the Traquito description: the voltage table runs 2.0 to 3.95 V and wraps, and Traquito selects the 3.0 to 4.95 V window.
-- Queries read the newest rows first (`ORDER BY time DESC`, limits 20,000 and 30,000). If a limit is hit the card says so, and the oldest part of the period is missing; choose a shorter period. The start minute is the slot with the most distinct transmit times, not the most spots, so a home station on the same callsign does not decide it.
+- Extended telemetry (user-defined, GPS and tracker fields) is not decoded; such messages are skipped.
+
+**Date range and limits.** `/api/balloon` takes `call`, `band`, optional `channel` (0 to 599) or `id13`, and either `days` (1, 3 or 7, the old parameter) or `from` and `to`
+(UTC dates, year-month-day, both ends included; `to` defaults to today). The server checks that `from` is not after `to`, that `to` is not in the future, and that `from`
+is not before 2008-01-01. A channel that disagrees with a given id13 is refused. The longest range is 7 days without a channel and 30 days with one: with a channel the
+queries are narrow (callsign, one minute, one id13), without it they read every minute and every telemetry-shaped callsign.
+Measured on WSPR.live (rows read and time from the `X-ClickHouse-Summary` header):
+
+| Query | Rows read | Time | Rows returned |
+| --- | --- | --- | --- |
+| KM4VXF 20m, channel 7, 14 days: regular + telemetry | 24M + 23M | 43 ms + 99 ms | 812 + 1,030 |
+| KM4VXF 20m, channel 7, 60 days | 118M + 105M | 244 ms + 435 ms | 1,042 + 4,513 |
+| KJ6MEL-6 20m, channel 316, 30 days (a busy flight) | 56M + 56M | 171 ms + 188 ms | 8,699 + 7,059 |
+| GOL11 10m, channel 138, 30 days | 5M + 5M | 60 ms + 32 ms | 5,000 + 5,060 |
+| KJ6MEL 20m, no channel, 7 days, 4 candidate minutes | 11M + 16M | 276 ms + 272 ms | 10,234 + 120,000 (limit hit) |
+
+Cost grows with the number of days read (about 1.7 million spots a day over all bands, read for every query because `time` is the only filter that prunes).
+A channel query stays under 0.5 s and 17,000 rows at 60 days, so 30 days leaves a margin on a public server. Without a channel a callsign with several balloons can
+exceed the telemetry row limit even at 7 days; the card then says the result is cut off.
+Row limits are 40,000 (regular) and 120,000 (telemetry), newest rows first. If a limit is hit the card says so, and the oldest part of the range is missing.
+A range that ended more than 2 days ago cannot change (late uploads included), so the proxy caches it for 24 hours and the page stops polling it for a day. A range that touches
+the last 2 days is cached for 5 minutes. The cache key holds the call, band, channel, id13 and the days or the dates. The two queries of a request share the heavy-query
+semaphore, per-IP limits and upstream budget of the other lookups.
+
+**Not verified.**
+
+- The start-minute rotation was checked on 10m, 20m and 30m only (plus the published 20m example). The other bands use the same rule, with a rotation that depends on the band's
+  place in the list. 2190m, 40m, 12m, 70cm, 80m, 17m, 4m, 60m, 15m and 2m use rotation values that no real flight has confirmed yet.
+- Positions were compared with SondeHub and Traquito for five flights over a few days and for one older flight. Other bands, other trackers and non-standard timing were not.
+- The channel layout is taken from Traquito's description and its code behaviour; there is no written statement from Traquito that the formula may be reimplemented.
+- Phones, Safari and Firefox were not tried.
 
 ## How it stays light on the server and the browser
 
@@ -216,7 +275,8 @@ Implemented from the QRP Labs U4B and Traquito "Basic Telemetry" documents (`src
 src/sql.ts       pure SQL builders and row parsers, shared with the server
 src/api.ts       client queries (direct or through the proxy)
 src/globe.ts     globe.gl scene, arc/station/ping/track layers, picking
-src/balloon.ts   pico balloon telemetry decoder, matching and queries
+src/balloon.ts   pico balloon telemetry decoder, matching, parameters and queries
+src/channel.ts   balloon channel map (band + channel -> id13, start minute, lane)
 src/station.ts   My station summaries and polar plot maths
 src/path.ts      path explorer grid and color ramp
 src/space.ts     NOAA space weather parsing
@@ -230,14 +290,14 @@ server/app.ts    proxy routes: stats, spots, call, station, stationagg, activity
 
 - Spots: [WSPR.live](https://wspr.live), a public ClickHouse mirror of the [WSPRnet](https://wsprnet.org) database. Spots are reported by volunteer stations.
 - Space weather (solar flux and Kp): [NOAA Space Weather Prediction Center](https://www.swpc.noaa.gov/).
-- Balloon telemetry decoding follows the [QRP Labs U4B](https://qrp-labs.com/u4b) and [Traquito](https://traquito.github.io/pro/telemetry/) "Basic Telemetry" descriptions.
+- Balloon telemetry decoding follows the [QRP Labs U4B](https://qrp-labs.com/u4b) and [Traquito](https://traquito.github.io/pro/telemetry/) "Basic Telemetry" descriptions. The channel map (`src/channel.ts`) implements the scheme described by [Traquito](https://traquito.github.io/channelmap/help/); the track checks used positions from [SondeHub](https://sondehub.org).
 - Country outlines: [world-atlas](https://github.com/topojson/world-atlas) (Natural Earth).
 
 ## Limitations
 
 - The globe draws a sample of the spots (about 3,500, an even sample per band). Totals and the band table are exact.
 - The station view's globe, feed and polar plot use the latest 3,000 spots; its totals are exact.
-- Balloon tracking needs the callsign and band, not a channel number, and does not decode extended telemetry. A callsign that is not a balloon can match another flight by chance; the card then shows low confidence.
+- Balloon tracking does not decode extended telemetry. Without a channel number, a callsign that flies several balloons on one band is tracked as one of them. A callsign that is not a balloon can match another flight by chance; the card then shows low confidence.
 - Positions are grid-square centres, so they are accurate to a few kilometres at best.
 - Tested in desktop Chrome and with unit tests. Not tested on real phones or in Safari and Firefox; the layout was only checked at narrow widths in a desktop browser.
 - The proxy keeps its cache in memory in one process. There is no persistence and no horizontal scaling.
