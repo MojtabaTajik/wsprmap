@@ -20,7 +20,7 @@ import {
   isSettled,
   parseChannel,
   parseDate,
-  chargeWeight,
+  isLongRange,
   LONG_REGULAR_LIMIT,
   LONG_TELE_LIMIT,
   refreshMinutes,
@@ -385,14 +385,14 @@ describe('parameters', () => {
     expect(isSettled(p('2026-12-01'), NOW)).toBe(true);
     expect(isSettled((check() as { p: BalloonParams }).p, NOW)).toBe(false); // rolling
   });
-  it('scales limits, refresh time and query cost with the span', () => {
+  it('scales limits and refresh time with the span', () => {
     const p = (from: string, to: string) => (check({ channel: '7', from, to }) as { p: BalloonParams }).p;
     const month = p('2025-11-01', '2025-11-30'); // 30 days
     const year = p('2024-12-01', '2025-11-30'); // 365 days
     expect([spanDays(month), spanDays(year), spanDays((check({ days: 3 }) as { p: BalloonParams }).p)]).toEqual([30, 365, 3]);
-    expect([regularLimit(month), teleLimit(month), refreshMinutes(month), chargeWeight(month)]).toEqual([REGULAR_LIMIT, TELE_LIMIT, 5, 1]);
-    expect([regularLimit(year), teleLimit(year), refreshMinutes(year), chargeWeight(year)]).toEqual([LONG_REGULAR_LIMIT, LONG_TELE_LIMIT, 30, 13]);
-    expect(chargeWeight(p('2025-10-01', '2025-10-31'))).toBe(2); // 31 days
+    expect([regularLimit(month), teleLimit(month), refreshMinutes(month), isLongRange(month)]).toEqual([REGULAR_LIMIT, TELE_LIMIT, 5, false]);
+    expect([regularLimit(year), teleLimit(year), refreshMinutes(year), isLongRange(year)]).toEqual([LONG_REGULAR_LIMIT, LONG_TELE_LIMIT, 30, true]);
+    expect(isLongRange(p('2025-10-01', '2025-10-31'))).toBe(true); // 31 days
     expect(regularSql(year)).toContain(`LIMIT ${LONG_REGULAR_LIMIT}`);
     expect(teleSql(year, [2], '00', false)).toContain(`LIMIT ${LONG_TELE_LIMIT}`);
     expect(regularSql(month)).toContain(`LIMIT ${REGULAR_LIMIT}`);

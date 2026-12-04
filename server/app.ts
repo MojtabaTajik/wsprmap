@@ -23,7 +23,7 @@ import {
   type TimeWindow,
 } from '../src/sql';
 import { KNOWN_BANDS } from '../src/bands';
-import { chargeWeight, checkBalloon, isSettled, refreshMinutes, trackBalloon, type BalloonParams } from '../src/balloon';
+import { checkBalloon, isLongRange, isSettled, refreshMinutes, trackBalloon, type BalloonParams } from '../src/balloon';
 import { SPOT_BUDGET } from '../src/config';
 import { createBucket } from './bucket';
 import { Cache, cycleExpiry } from './cache';
@@ -90,6 +90,8 @@ interface Endpoint<P> {
 interface Ctx {
   /** Take `n` upstream calls from the budget of this request's pool, or throw. Call once before querying. */
   charge(n: number): void;
+  /** Count one long-range balloon lookup against the client's own allowance, or throw. No effect for the shared feeds. */
+  chargeLong(): void;
   upstream: Upstream;
   getStats(win: TimeWindow): Promise<ReturnType<typeof parseStats>>;
 }
@@ -108,6 +110,8 @@ export function createApp(opts: AppOptions) {
   const feedBucket = createBucket(24, opts.feedPerMinute ?? 12, now);
   const userBucket = createBucket(40, opts.upstreamPerMinute ?? 30, now);
   const missLimit = createRateLimiter(opts.missesPerMinute ?? 7, 60000, now);
+  // A long balloon range reads several GB upstream. The limit is per client so one visitor cannot drain the shared budget.
+  const longLimit = createRateLimiter(3, 10 * 60000, now);
   let cooldownUntil = 0;
 
   /** A call to WSPR.live. After it answered 429 we stop calling it for the time it asked (at most 10 min). */
@@ -131,6 +135,11 @@ export function createApp(opts: AppOptions) {
       }
       const wait = (who === undefined ? feedBucket : userBucket).take(n);
       if (wait) throw new Overloaded('Too many uncached queries right now', wait);
+    },
+    chargeLong() {
+      if (who === undefined) return;
+      const m = longLimit(who);
+      if (!m.ok) throw new RateLimited('Long balloon searches are limited to 3 every 10 minutes. Try again shortly.', m.retryAfterSec);
     },
     upstream,
     getStats: (win) => stats.run(win),
@@ -255,7 +264,8 @@ export function createApp(opts: AppOptions) {
     expiry: (p) => (t) => t + (isSettled(p, t) ? 24 * 3600000 : refreshMinutes(p) * 60000),
     load: (p, c, signal) =>
       heavy(() => {
-        c.charge(2 * chargeWeight(p)); // regular and telemetry query, times one per 30 days of range
+        if (isLongRange(p)) c.chargeLong(); // after the wait for a slot and before any upstream call
+        c.charge(2); // regular and telemetry query
         return trackBalloon(p, (sql) => c.upstream(sql, signal));
       }, signal),
   });

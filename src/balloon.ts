@@ -478,8 +478,7 @@ export const regularLimit = (p: BalloonParams) => (spanDays(p) > LONG_RANGE_DAYS
 export const teleLimit = (p: BalloonParams) => (spanDays(p) > LONG_RANGE_DAYS ? LONG_TELE_LIMIT : TELE_LIMIT);
 /** Minutes between refreshes of a range that still touches now. Used for the proxy cache time and the page's polling. */
 export const refreshMinutes = (p: BalloonParams) => (spanDays(p) > LONG_RANGE_DAYS ? 30 : 5);
-/** How many two-query lookups of 30 days a request costs: one per 30 days, at least one. */
-export const chargeWeight = (p: BalloonParams) => Math.max(1, Math.ceil(spanDays(p) / LONG_RANGE_DAYS));
+export const isLongRange = (p: BalloonParams) => spanDays(p) > LONG_RANGE_DAYS;
 /** Distinct slots a start minute needs before it is a candidate when the channel is not known. */
 const MIN_CANDIDATE_SLOTS = 3;
 

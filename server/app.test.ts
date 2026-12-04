@@ -282,14 +282,19 @@ describe('app', () => {
       t += 25 * 60_000;
       expect((await get(app, open)).headers.get('x-cache')).not.toBe('HIT');
     });
-    it('charges a long range by its length, so shifting from by a day cannot force cheap full-year misses', async () => {
+    it('limits long ranges per client, without draining the shared budget or touching short ranges', async () => {
       const { app, sqls } = mock();
       const year = (from: string) => `/api/balloon?call=KM4VXF&band=14&channel=7&from=${from}&to=2025-11-30`;
-      expect((await get(app, year('2024-12-01'), '7.7.7.7')).status).toBe(200);
-      expect((await get(app, year('2024-12-02'), '7.7.7.7')).status).not.toBe(200); // 26 + 26 tokens do not fit in the 40 of the user bucket
-      expect(sqls).toHaveLength(2);
-      // A month costs the old 2 tokens.
-      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-11-30', '7.7.7.8')).status).toBe(200);
+      for (const [i, from] of ['2024-12-01', '2024-12-02', '2024-12-03'].entries()) expect((await get(app, year(from), '7.7.7.7')).status, String(i)).toBe(200);
+      expect((await get(app, year('2024-12-01'), '7.7.7.7')).headers.get('x-cache')).toBe('HIT'); // a hit does not count
+      const r = await get(app, year('2024-12-04'), '7.7.7.7');
+      expect(r.status).toBe(429);
+      expect((await r.json()).error).toMatch(/3 every 10 minutes/);
+      expect(sqls).toHaveLength(6);
+      expect((await get(app, year('2024-12-04'), '7.7.7.8')).status).toBe(200); // another client
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-11-30', '7.7.7.7')).status).toBe(200); // 30 days
+      // Each year search costs the shared bucket 2 tokens, the same as a short one, so other lookups still pass.
+      expect((await get(app, '/api/call?call=K1ABC&window=24h', '7.7.7.9')).status).toBe(200);
     });
   });
   it('station aggregate endpoint: exact totals, sanitized, cached', async () => {
