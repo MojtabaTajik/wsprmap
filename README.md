@@ -98,8 +98,11 @@ node dist-server/index.js      # PORT=8787 by default
 
 ## Deploy on Railway
 
-The repo has a `railway.json`. Railway builds with Railpack (`npm ci --include=dev && npm run build && npm run build:server`),
-starts `node dist-server/index.js` and checks `/api/health`. The Node version comes from `engines.node` (22 or newer) and `.nvmrc`.
+The repo has a `railway.json`. Railway builds with Railpack. Railpack installs the dependencies itself, then the build command runs
+(`npm install --include=dev --no-audit --no-fund && npm run build && npm run build:server`). The build command must not use `npm ci`:
+`npm ci` deletes `node_modules`, and Railpack mounts `node_modules/.cache` as a cache, so the delete fails with EBUSY. `npm install` does not delete it.
+The `--include=dev` is a no-op when the dev dependencies are already there and keeps the build working if they were skipped.
+The service starts `node dist-server/index.js` and checks `/api/health`. The Node version comes from `engines.node` (22 or newer) and `.nvmrc`.
 `railway.json` ("config as code") is marked deprecated by Railway but is supported for existing services until 2027-01-01.
 
 **Keep one replica.** The cache, the rate limits and the upstream budgets live in the memory of one process.
