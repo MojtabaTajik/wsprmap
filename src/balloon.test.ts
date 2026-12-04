@@ -363,7 +363,9 @@ describe('parameters', () => {
     expect(check({ from: '2025-11-02', to: '2025-11-08' }).ok).toBe(true); // 7 days, no channel
     expect(err({ from: '2025-11-01', to: '2025-11-08' })).toMatch(/up to 7 days.*channel/); // 8 days, no channel
     expect(check({ channel: '7', from: '2025-11-01', to: '2025-11-30' }).ok).toBe(true); // 30 days
-    expect(err({ channel: '7', from: '2025-11-01', to: '2025-12-01' })).toMatch(/up to 30 days/); // 31 days
+    expect(check({ channel: '7', from: '2024-12-01', to: '2025-11-30' }).ok).toBe(true); // 365 days
+    expect(err({ channel: '7', from: '2024-11-30', to: '2025-11-30' })).toMatch(/up to 365 days/); // 366 days
+    expect(err({ from: '2025-11-01', to: '2025-11-08' })).toMatch(/up to 365 days/); // no channel: the hint names the channel cap
     expect(err({ to: '2025-11-08' })).toMatch(/From date/);
     expect(err({ from: '2025-02-30' })).toMatch(/year-month-day/);
     // From alone runs to today (as in a Traquito link that has only dtGte).

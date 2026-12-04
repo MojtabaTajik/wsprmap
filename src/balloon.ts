@@ -348,7 +348,7 @@ export interface BalloonParams {
 export const BALLOON_DAYS = [1, 3, 7];
 /** Longest date range: without a channel the queries are broad (all minutes, every telemetry callsign shape), with one they are narrow. */
 export const MAX_RANGE_DAYS = 7;
-export const MAX_RANGE_DAYS_CHANNEL = 30;
+export const MAX_RANGE_DAYS_CHANNEL = 365;
 /** The first day WSPR.live has spots for (its oldest rows are from 2008). */
 export const DATA_START = '2008-01-01';
 /** A range that ended this long ago no longer changes (late uploads included). */

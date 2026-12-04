@@ -223,7 +223,7 @@ describe('app', () => {
         'call=KM4VXF&band=14&channel=7&from=2026-12-01&to=2026-12-05', // to in the future
         'call=KM4VXF&band=14&from=2007-12-30&to=2008-01-02', // before the data starts
         'call=KM4VXF&band=14&from=2025-11-01&to=2025-11-08', // 8 days without a channel
-        'call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-12-01', // 31 days with a channel
+        'call=KM4VXF&band=14&channel=7&from=2024-11-30&to=2025-11-30', // 366 days with a channel
         'call=KM4VXF&band=14&channel=600&from=2025-11-08&to=2025-11-09',
         'call=KM4VXF&band=14&channel=7&id13=06&from=2025-11-08&to=2025-11-09', // channel 7 is id13 00
         'call=KM4VXF&band=14&channel=7e1&from=2025-11-08&to=2025-11-09',
@@ -234,9 +234,10 @@ describe('app', () => {
       ];
       for (const [i, q] of bad.entries()) expect((await get(app, `/api/balloon?${q}`, `9.9.9.${i}`)).status, q).toBe(400);
       expect(sqls).toHaveLength(0);
-      // The same range is fine for a channel and up to 30 days, and without a channel up to 7.
+      // The same range is fine for a channel and up to 365 days, and without a channel up to 7.
       expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-11-30', '8.8.8.1')).status).toBe(200);
       expect((await get(app, '/api/balloon?call=KM4VXF&band=14&from=2025-11-02&to=2025-11-08', '8.8.8.2')).status).toBe(200);
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2024-12-01&to=2025-11-30', '8.8.8.3')).status).toBe(200);
     });
     it('keeps the old days parameter working, and ignores it when dates are given', async () => {
       const { app, sqls } = mock();

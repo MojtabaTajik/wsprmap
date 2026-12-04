@@ -235,7 +235,7 @@ Other published checks:
 
 **Date range and limits.** `/api/balloon` takes `call`, `band`, optional `channel` (0 to 599) or `id13`, and either `days` (1, 3 or 7, the old parameter) or `from` and `to`
 (UTC dates, year-month-day, both ends included; `to` defaults to today). The server checks that `from` is not after `to`, that `to` is not in the future, and that `from`
-is not before 2008-01-01. A channel that disagrees with a given id13 is refused. The longest range is 7 days without a channel and 30 days with one: with a channel the
+is not before 2008-01-01. A channel that disagrees with a given id13 is refused. The longest range is 7 days without a channel and 365 days with one: with a channel the
 queries are narrow (callsign, one minute, one id13), without it they read every minute and every telemetry-shaped callsign.
 Measured on WSPR.live (rows read and time from the `X-ClickHouse-Summary` header):
 
@@ -248,7 +248,7 @@ Measured on WSPR.live (rows read and time from the `X-ClickHouse-Summary` header
 | KJ6MEL 20m, no channel, 7 days, 4 candidate minutes | 11M + 16M | 276 ms + 272 ms | 10,234 + 120,000 (limit hit; 157,683 rows exist within 300 Hz of the band) |
 
 Cost grows with the number of days read (about 1.7 million spots a day over all bands, read for every query because `time` is the only filter that prunes).
-A channel query stays under 0.5 s and 17,000 rows at 60 days, so 30 days leaves a margin on a public server. Without a channel a callsign with several balloons can
+A channel query stays under 0.5 s and 17,000 rows at 60 days, so 30 days left a margin on a public server. The limit is now 365 days. A year on a busy band such as 20m takes a few seconds (KM4VXF 20m, channel 7, 360 days: two queries, each reading about 655M rows, 3 to 4 s in total, 11,000 telemetry rows); a quieter flight such as SQ9GOL on 10m takes under a second. Without a channel a callsign with several balloons can
 exceed the telemetry row limit even at 7 days; the card then says the result is cut off. A frequency window does not help: nearly every row lies within 300 Hz of the band, and a narrower
 window would drop receivers with large calibration errors.
 Row limits are 40,000 (regular) and 120,000 (telemetry), newest rows first. If a limit is hit the card says so, and the oldest part of the range is missing.
