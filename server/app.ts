@@ -88,10 +88,8 @@ interface Endpoint<P> {
 }
 
 interface Ctx {
-  /** Take `n` upstream calls from the budget of this request's pool, or throw. Call once before querying. */
-  charge(n: number): void;
-  /** Count one long-range balloon lookup against the client's own allowance, or throw. No effect for the shared feeds. */
-  chargeLong(): void;
+  /** Take `n` upstream calls from the budget of this request's pool, or throw. Call once before querying. `long` marks a long balloon range: it has its own per-client allowance, counted only when the request is otherwise allowed. */
+  charge(n: number, long?: boolean): void;
   upstream: Upstream;
   getStats(win: TimeWindow): Promise<ReturnType<typeof parseStats>>;
 }
@@ -112,6 +110,7 @@ export function createApp(opts: AppOptions) {
   const missLimit = createRateLimiter(opts.missesPerMinute ?? 7, 60000, now);
   // A long balloon range reads several GB upstream. The limit is per client so one visitor cannot drain the shared budget.
   const longLimit = createRateLimiter(3, 10 * 60000, now);
+  const LONG_MSG = 'Long balloon searches are limited to 3 every 10 minutes. Try again shortly.';
   let cooldownUntil = 0;
 
   /** A call to WSPR.live. After it answered 429 we stop calling it for the time it asked (at most 10 min). */
@@ -126,8 +125,13 @@ export function createApp(opts: AppOptions) {
 
   /** `who` is the client's limit key for user lookups, undefined for the shared feeds. Only cache misses get here. */
   const ctxFor = (who?: string): Ctx => ({
-    charge(n) {
+    charge(n, long = false) {
       const t = now();
+      const longWho = long ? who : undefined;
+      if (longWho !== undefined) {
+        const l = longLimit.peek(longWho); // look first: a request refused below must not use up a long-range slot
+        if (!l.ok) throw new RateLimited(LONG_MSG, l.retryAfterSec);
+      }
       if (t < cooldownUntil) throw new ApiError('WSPR.live is rate limiting requests', 429, cooldownUntil - t);
       if (who !== undefined) {
         const m = missLimit(who);
@@ -135,11 +139,7 @@ export function createApp(opts: AppOptions) {
       }
       const wait = (who === undefined ? feedBucket : userBucket).take(n);
       if (wait) throw new Overloaded('Too many uncached queries right now', wait);
-    },
-    chargeLong() {
-      if (who === undefined) return;
-      const m = longLimit(who);
-      if (!m.ok) throw new RateLimited('Long balloon searches are limited to 3 every 10 minutes. Try again shortly.', m.retryAfterSec);
+      if (longWho !== undefined) longLimit(longWho);
     },
     upstream,
     getStats: (win) => stats.run(win),
@@ -260,12 +260,11 @@ export function createApp(opts: AppOptions) {
       return r.p;
     },
     key: (p) => `balloon:${p.call}:${p.band}:${p.channel ?? '-'}:${p.id13 ?? '-'}:${p.from ? `${p.from}..${p.to}` : p.days}`,
-    // A range that ended more than 2 days ago cannot change any more: keep it for a day. Anything touching now is refreshed every 5 minutes, or every 30 for ranges over 30 days (a year read is large).
-    expiry: (p) => (t) => t + (isSettled(p, t) ? 24 * 3600000 : refreshMinutes(p) * 60000),
+    // A range that ended more than 2 days ago cannot change any more: keep it for a day. Anything touching now expires 2 minutes before the page's next poll (3 minutes, or 28 for ranges over 30 days), so each poll gets fresh data.
+    expiry: (p) => (t) => t + (isSettled(p, t) ? 24 * 3600000 : Math.max(1, refreshMinutes(p) - 2) * 60000),
     load: (p, c, signal) =>
       heavy(() => {
-        if (isLongRange(p)) c.chargeLong(); // after the wait for a slot and before any upstream call
-        c.charge(2); // regular and telemetry query
+        c.charge(2, isLongRange(p)); // regular and telemetry query, after the wait for a slot
         return trackBalloon(p, (sql) => c.upstream(sql, signal));
       }, signal),
   });

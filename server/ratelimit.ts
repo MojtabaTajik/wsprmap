@@ -16,6 +16,13 @@ export function createRateLimiter(max: number, windowMs: number, now: () => numb
     return { ok: true };
   };
   return Object.assign(check, {
+    /** Like a call, but counts nothing: would the next call be refused? */
+    peek(key: string): { ok: true } | { ok: false; retryAfterSec: number } {
+      const t = now();
+      const h = hits.get(key);
+      if (!h || t - h.start >= windowMs || h.n < max) return { ok: true };
+      return { ok: false, retryAfterSec: Math.max(1, Math.ceil((h.start + windowMs - t) / 1000)) };
+    },
     sweep() {
       const t = now();
       for (const [k, v] of hits) if (t - v.start >= windowMs) hits.delete(k);

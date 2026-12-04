@@ -253,7 +253,7 @@ exceed the telemetry row limit even at 7 days; the card then says the result is 
 window would drop receivers with large calibration errors.
 Row limits are 40,000 (regular) and 120,000 (telemetry) for ranges up to 30 days, and 150,000 and 250,000 for longer ranges (a busy flight sends about 290 regular rows a day), newest rows first. If a limit is hit the card says so, and the oldest part of the range is missing.
 A range that ended more than 2 days ago cannot change (late uploads included), so the proxy caches it for 24 hours and the page stops polling it for a day. A range that touches
-the last 2 days is cached for 5 minutes, or for 30 minutes when it is longer than 30 days, and the page refreshes it at the same pace. A client may cause 3 cache misses on ranges over 30 days every 10 minutes; cache hits do not count. The cache key holds the call, band, channel, id13 and the days or the dates. The two queries of a request share the heavy-query
+the last 2 days is cached for 3 minutes, or for 28 minutes when it is longer than 30 days, and the page polls every 10 minutes, or every 30 minutes for ranges over 30 days. The cache entry expires 2 minutes before the next poll, so each poll gets fresh data. A client may cause 3 cache misses on ranges over 30 days every 10 minutes; cache hits do not count. The cache key holds the call, band, channel, id13 and the days or the dates. The two queries of a request share the heavy-query
 semaphore, per-IP limits and upstream budget of the other lookups.
 
 **Not verified.**

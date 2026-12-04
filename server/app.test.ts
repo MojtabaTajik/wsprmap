@@ -279,8 +279,28 @@ describe('app', () => {
       await get(app, open);
       t += 6 * 60_000;
       expect((await get(app, open)).headers.get('x-cache')).toBe('HIT');
-      t += 25 * 60_000;
+      t += 24 * 60_000; // exactly one poll period (15 cycles of 2 minutes) after the first request
       expect((await get(app, open)).headers.get('x-cache')).not.toBe('HIT');
+    });
+    it('expires a short open range before the next 10 minute poll', async () => {
+      let t = NOW;
+      const { app } = mock(() => t);
+      const open = '/api/balloon?call=KM4VXF&band=14&channel=7&from=2026-12-01';
+      await get(app, open);
+      t += 10 * 60_000;
+      expect((await get(app, open)).headers.get('x-cache')).not.toBe('HIT');
+    });
+    it('does not use up a long-range slot when the request is refused for another reason', async () => {
+      let t = NOW;
+      const { app, sqls } = mock(() => t);
+      const year = (from: string) => `/api/balloon?call=KM4VXF&band=14&channel=7&from=${from}&to=2025-11-30`;
+      // Seven misses a minute are allowed per client. After them the year searches are refused by the miss limit, not by the long limit.
+      for (let i = 1; i <= 7; i++) expect((await get(app, `/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-0${i}&to=2025-11-0${i}`, '6.6.6.6')).status).toBe(200);
+      for (let i = 1; i <= 2; i++) expect((await get(app, year(`2024-12-0${i}`), '6.6.6.6')).status).toBe(429);
+      expect(sqls).toHaveLength(14);
+      t += 61_000; // the miss window is over, the 10 minute long window is not
+      for (let i = 1; i <= 3; i++) expect((await get(app, year(`2024-12-0${i}`), '6.6.6.6')).status, String(i)).toBe(200); // all 3 slots are still free
+      expect((await get(app, year('2024-12-04'), '6.6.6.6')).status).toBe(429);
     });
     it('limits long ranges per client, without draining the shared budget or touching short ranges', async () => {
       const { app, sqls } = mock();
