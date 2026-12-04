@@ -178,7 +178,13 @@ kbd { font: 500 0.9286rem var(--mono); color: var(--faint); border: 1px solid va
 #polar circle.dot { transition: r 0.2s; }
 
 /* Balloon */
-.balloon-fields { display: grid; grid-template-columns: 1fr 76px 64px; gap: 8px; margin-bottom: 12px; }
+.balloon-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 8px; margin-bottom: 10px; }
+.balloon-fields .bf { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.balloon-fields .bf > span { font-size: 0.9286rem; color: var(--muted); }
+.balloon-fields .bf small { color: var(--faint); font-size: inherit; }
+.balloon-fields input[type='date'] { color-scheme: dark; text-transform: none; font-size: 0.9286rem; }
+#balHint, #balRange { margin: 0 0 8px; }
+#balHint[hidden] { display: none; }
 .balloon-fields input, .balloon-fields select { min-width: 0; height: 40px; padding: 0 10px; border-radius: 11px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line); color: var(--text); font: 600 1rem var(--mono); text-transform: uppercase; outline: 0; transition: border-color 0.2s, box-shadow 0.2s; }
 .balloon-fields select { text-transform: none; font-family: var(--font); cursor: pointer; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 17px, calc(100% - 10px) 17px; background-size: 5px 5px; background-repeat: no-repeat; padding-right: 22px; }
 .balloon-fields select option { background: #0c101c; color: var(--text); }
