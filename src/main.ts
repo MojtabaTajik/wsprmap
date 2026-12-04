@@ -194,6 +194,7 @@ function paintLive() {
   if (busy) t.textContent = hasData ? 'Updating' : 'Connecting';
   else if (!live) t.textContent = 'Paused · click to resume';
   else if (failures > 0) t.textContent = 'Retrying';
+  else if (view === 'balloon' && poller.win.id === 'range' && poller.win.cycles >= 720) t.textContent = 'Settled range · refreshes daily';
   else {
     const left = Math.max(0, Math.round((poller.nextAt - Date.now()) / 1000));
     const latest = view === 'global' && spots.length ? `last cycle ${utcZ(Math.max(...spots.map((s) => s.t)))} · ` : '';
@@ -453,6 +454,7 @@ buildSeg(balloonDaysEl, BALLOON_WINDOWS, (w) => {
   balloonWin = w;
   poller.setWindow(w);
   paintSeg(balloonDaysEl, BALLOON_WINDOWS.indexOf(w));
+  syncHash(); // the period is part of the shared link
 });
 paintSeg(balloonDaysEl, 0);
 
@@ -1115,6 +1117,7 @@ if (link) {
   const r = checkBalloon(link);
   if (r.ok) {
     balloon = { call: r.p.call, band: r.p.band, id13: r.p.id13, channel: r.p.channel, from: r.p.from, to: r.p.to };
+    if (r.p.days !== null) balloonWin = BALLOON_WINDOWS.find((w) => w.minutes === r.p.days! * 1440) ?? balloonWin; // a link with days=3 opens on 3 days
     setView('balloon');
   } else {
     // Show the form, filled in with what was valid, and say what is wrong.

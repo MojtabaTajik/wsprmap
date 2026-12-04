@@ -290,7 +290,7 @@ export function createApp(opts: AppOptions) {
     if (!rl.ok) return json({ error: 'Too many requests. Slow down a little.' }, 429, { ...cors, 'retry-after': String(rl.retryAfterSec) });
 
     const strict = route.limiter?.(key);
-    if (strict && !strict.ok) return json({ error: 'Too many path queries. Try again in a moment.' }, 429, { ...cors, 'retry-after': String(strict.retryAfterSec) });
+    if (strict && !strict.ok) return json({ error: 'Too many requests for this lookup. Try again in a moment.' }, 429, { ...cors, 'retry-after': String(strict.retryAfterSec) });
 
     try {
       const r = await route.handle(url.searchParams, req.signal, key);
