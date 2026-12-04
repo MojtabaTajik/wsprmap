@@ -23,7 +23,7 @@ import {
   type TimeWindow,
 } from '../src/sql';
 import { KNOWN_BANDS } from '../src/bands';
-import { parseId13, trackBalloon, validateBalloon, type BalloonParams } from '../src/balloon';
+import { checkBalloon, isSettled, trackBalloon, type BalloonParams } from '../src/balloon';
 import { SPOT_BUDGET } from '../src/config';
 import { createBucket } from './bucket';
 import { Cache, cycleExpiry } from './cache';
@@ -245,12 +245,14 @@ export function createApp(opts: AppOptions) {
     user: true,
     limit: { max: 10, windowMs: 60000 },
     parse: (q) => {
-      const p = validateBalloon(q.get('call') ?? '', Number(q.get('band')), parseId13(q.get('id13')), Number(q.get('days') ?? 1));
-      if (!p) throw new BadRequest('Invalid balloon query. Use call, band (e.g. 14), optional id13 (e.g. 06 or Q6) and days (1, 3 or 7).');
-      return p;
+      // `days` is the old rolling-period parameter; it still works, and is ignored when from is given.
+      const r = checkBalloon({ call: q.get('call') ?? '', band: Number(q.get('band')), id13: q.get('id13'), channel: q.get('channel'), from: q.get('from'), to: q.get('to'), days: Number(q.get('days') ?? 1) }, now());
+      if (!r.ok) throw new BadRequest(r.error);
+      return r.p;
     },
-    key: (p) => `balloon:${p.call}:${p.band}:${p.id13 ?? '-'}:${p.days}`,
-    expiry: () => (t) => t + 5 * 60000,
+    key: (p) => `balloon:${p.call}:${p.band}:${p.channel ?? '-'}:${p.id13 ?? '-'}:${p.from ? `${p.from}..${p.to}` : p.days}`,
+    // A range that ended more than 2 days ago cannot change any more: keep it for a day. Anything touching now is refreshed every 5 minutes.
+    expiry: (p) => (t) => t + (isSettled(p, t) ? 24 * 3600000 : 5 * 60000),
     load: (p, c, signal) =>
       heavy(() => {
         c.charge(2); // regular and telemetry query

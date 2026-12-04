@@ -2,7 +2,7 @@
 // WSPR.live directly from the browser (npm run dev). See apimode.ts.
 import { query, ApiError } from './upstream';
 import { resolveApiMode } from './apimode';
-import { trackBalloon, type BalloonParams, type BalloonResult } from './balloon';
+import { balloonQuery, trackBalloon, type BalloonParams, type BalloonResult } from './balloon';
 import { KNOWN_BANDS } from './bands';
 import { SPOT_BUDGET } from './config';
 import {
@@ -135,7 +135,7 @@ export async function fetchPath(a: Box, b: Box, signal?: AbortSignal): Promise<P
 /** Decoded pico balloon track. The proxy does the two queries and the decoding; direct mode does it here. */
 export async function fetchBalloon(p: BalloonParams, signal?: AbortSignal): Promise<BalloonResult> {
   if (usingProxy) {
-    return proxyGet('/api/balloon', { call: p.call, band: String(p.band), id13: p.id13 ?? '', days: String(p.days) }, signal);
+    return proxyGet('/api/balloon', balloonQuery(p), signal);
   }
   return trackBalloon(p, (sql) => query(sql, signal, { retries: [], timeoutMs: 60000 }));
 }

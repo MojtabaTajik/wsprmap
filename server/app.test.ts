@@ -174,7 +174,7 @@ describe('app', () => {
     const app = createApp({
       upstream: async (sql) => {
         sqls.push(sql);
-        if (sql.includes("tx_sign = 'KR4OGH'")) return { data: [[T0, 'DL1AAA', 14097062, 'JN58']] };
+        if (sql.startsWith('SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc')) return { data: [[T0, 'DL1AAA', 14097062, 'JN58']] };
         return { data: [[T0 + 120, 'DL1AAA', 14097063, m.call, m.grid4, m.powerDbm]] };
       },
     });
@@ -188,6 +188,89 @@ describe('app', () => {
     expect(body.fixes[0]).toMatchObject({ altitudeM: 12000, grid6: 'JN58km' });
     expect((await get(app, '/api/balloon?call=KR4OGH&band=14&id13=08&days=1')).headers.get('x-cache')).toBe('HIT');
     expect(sqls).toHaveLength(2);
+  });
+  describe('balloon date ranges and channels', () => {
+    const NOW = Date.parse('2026-12-04T10:00:00Z');
+    const T0 = Date.parse('2025-11-10T00:00:00Z') / 1000 + 120; // minute 2: the start minute of channel 7 on 20m
+    const m = encodeBasic({ grid56: 'KM', altitudeM: 12000, tempC: -20, volts: 3.9, speedKn: 40, gpsValid: true }, '00');
+    const mock = (t: () => number = () => NOW) => {
+      const sqls: string[] = [];
+      const app = createApp({
+        now: t,
+        upstream: async (sql) => {
+          sqls.push(sql);
+          if (sql.startsWith('SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc')) return { data: [[T0, 'DL1AAA', 14097062, 'JN58']] };
+          return { data: [[T0 + 120, 'DL1AAA', 14097063, m.call, m.grid4, m.powerDbm]] };
+        },
+      });
+      return { app, sqls };
+    };
+    const link = '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-08&to=2025-11-22';
+
+    it('decodes the example flight with the channel minute and an absolute date range', async () => {
+      const { app, sqls } = mock();
+      const body = await (await get(app, link)).json();
+      expect(body).toMatchObject({ channel: 7, from: '2025-11-08', to: '2025-11-22', startMinute: 2 });
+      expect(body.fixes).toHaveLength(1);
+      expect(sqls[0]).toContain("time BETWEEN '2025-11-08 00:00:00' AND '2025-11-22 23:59:59'");
+      expect(sqls[0]).toContain('toMinute(time) % 10 = 2');
+      expect(sqls[1]).toContain("match(tx_sign, '^0[0-9A-Z]0[A-Z]{3}$')");
+    });
+    it('rejects bad input before any upstream query', async () => {
+      const { app, sqls } = mock();
+      const bad = [
+        'call=KM4VXF&band=14&channel=7&from=2025-11-22&to=2025-11-08', // from after to
+        'call=KM4VXF&band=14&channel=7&from=2026-12-01&to=2026-12-05', // to in the future
+        'call=KM4VXF&band=14&from=2007-12-30&to=2008-01-02', // before the data starts
+        'call=KM4VXF&band=14&from=2025-11-01&to=2025-11-08', // 8 days without a channel
+        'call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-12-01', // 31 days with a channel
+        'call=KM4VXF&band=14&channel=600&from=2025-11-08&to=2025-11-09',
+        'call=KM4VXF&band=14&channel=7&id13=06&from=2025-11-08&to=2025-11-09', // channel 7 is id13 00
+        'call=KM4VXF&band=14&channel=7e1&from=2025-11-08&to=2025-11-09',
+        "call=KM4VXF&band=14&from=2025-11-08'%3B--&to=2025-11-09",
+        'call=KM4VXF&band=14&from=2025-02-30&to=2025-03-02',
+        'call=KM4VXF&band=14&to=2025-11-09', // To without From
+        'call=KM4VXF&band=2&channel=7&from=2025-11-08&to=2025-11-09',
+      ];
+      for (const [i, q] of bad.entries()) expect((await get(app, `/api/balloon?${q}`, `9.9.9.${i}`)).status, q).toBe(400);
+      expect(sqls).toHaveLength(0);
+      // The same range is fine for a channel and up to 30 days, and without a channel up to 7.
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-11-30', '8.8.8.1')).status).toBe(200);
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&from=2025-11-02&to=2025-11-08', '8.8.8.2')).status).toBe(200);
+    });
+    it('keeps the old days parameter working, and ignores it when dates are given', async () => {
+      const { app, sqls } = mock();
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&id13=00&days=3')).status).toBe(200);
+      expect(sqls[0]).toContain('time > now() - INTERVAL 3 DAY');
+      await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-08&to=2025-11-09&days=30');
+      expect(sqls[2]).toContain("time BETWEEN '2025-11-08");
+    });
+    it('keys the cache by channel and dates', async () => {
+      const { app, sqls } = mock();
+      await get(app, link);
+      await get(app, link);
+      expect(sqls).toHaveLength(2); // second is a hit
+      await get(app, link.replace('channel=7', 'channel=8'));
+      await get(app, link.replace('to=2025-11-22', 'to=2025-11-21'));
+      await get(app, '/api/balloon?call=KM4VXF&band=14&days=1');
+      expect(sqls).toHaveLength(8); // four distinct keys, two queries each
+    });
+    it('keeps a settled range for a day and a recent one for 5 minutes', async () => {
+      let t = NOW;
+      const { app, sqls } = mock(() => t);
+      const settled = '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-08&to=2025-11-22';
+      const recent = '/api/balloon?call=KM4VXF&band=14&channel=7&from=2026-12-01&to=2026-12-04';
+      await get(app, settled);
+      await get(app, recent);
+      t += 6 * 60_000;
+      expect((await get(app, settled)).headers.get('x-cache')).toBe('HIT');
+      expect((await get(app, recent)).headers.get('x-cache')).not.toBe('HIT'); // refreshed: it touches now
+      t += 23 * 3600_000;
+      expect((await get(app, settled)).headers.get('x-cache')).toBe('HIT');
+      t += 2 * 3600_000;
+      expect((await get(app, settled)).headers.get('x-cache')).not.toBe('HIT');
+      expect(sqls.length).toBeGreaterThan(4);
+    });
   });
   it('station aggregate endpoint: exact totals, sanitized, cached', async () => {
     const sqls: string[] = [];
