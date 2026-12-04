@@ -220,11 +220,14 @@ Other published checks:
   so a receiver that is 169 Hz off still matches. The query has no frequency window; a regular message outside the lane counts when its receiver also reported
   telemetry that matches it.
 - Without an id13, the first pass finds the dominant id13 and a second pass over the same rows keeps only that id13, so other flights' telemetry cannot take slots.
-- With the id13 known (from the channel, the form, or the first pass), a slot where no receiver heard both messages still gives a fix when it holds exactly one in-lane
-  telemetry message. The track marks these fixes (`single`).
+- With the id13 known (from the channel, the form, or the first pass), a slot where no receiver heard both messages still gives a fix when it holds exactly one
+  decodable telemetry message within 20 Hz of the lane centre, after correcting for that receiver's own offset. The receiver needs an offset measured on this flight
+  (from a slot where it did report both messages): lanes of one id13 and minute are only 40 Hz apart, so an uncalibrated receiver could be hearing the next lane's flight.
+  The track marks these fixes (`single`).
 - Telemetry heard without its regular message has no 4-character grid. It is placed on the grid of the nearest fix within 10 minutes: of the 3 x 3 grids around that fix,
-  the one whose position is nearest, accepted only within 45 km. Grids are more than 100 km apart, so only one can fit. These fixes are marked `anchored`. On GOL11,
-  6 such positions matched SondeHub exactly.
+  the one whose position is nearest, accepted only when it is within 45 km and under half the grid spacing at that latitude (grids are 111 km tall and 222 km times the cosine of the latitude wide),
+  so only one grid can fit. The same lane rule as above applies. These fixes are marked `anchored`. On GOL11, 3 such positions matched SondeHub exactly.
+- A date range reads telemetry up to 2 minutes past its last day, so a regular message at 23:58 keeps its telemetry; telemetry at 00:00 of the first day, whose regular message is outside the range, is not counted.
 - The track keeps the dominant channel id and drops jumps faster than 700 km/h. A card with fewer than 3 fixes is marked low confidence.
 - A temperature index of 90 or 91 is above the 39 C top of the scale. Position and altitude of such a message are valid, so the fix is kept and the temperature shows as "40 C or more".
 - Voltage index 0 to 19 is read as 4.00 to 4.95 V and 20 to 39 as 3.00 to 3.95 V (the voltage table runs 2.0 to 3.95 V and wraps, and Traquito selects the 3.0 to 4.95 V window).
@@ -243,11 +246,12 @@ Measured on WSPR.live (rows read and time from the `X-ClickHouse-Summary` header
 | KM4VXF 20m, channel 7, 60 days | 118M + 105M | 244 ms + 435 ms | 1,042 + 4,513 |
 | KJ6MEL-6 20m, channel 316, 30 days (a busy flight) | 56M + 56M | 171 ms + 188 ms | 8,699 + 7,059 |
 | GOL11 10m, channel 138, 30 days | 5M + 5M | 60 ms + 32 ms | 5,000 + 5,060 |
-| KJ6MEL 20m, no channel, 7 days, 4 candidate minutes | 11M + 16M | 276 ms + 272 ms | 10,234 + 120,000 (limit hit) |
+| KJ6MEL 20m, no channel, 7 days, 4 candidate minutes | 11M + 16M | 276 ms + 272 ms | 10,234 + 120,000 (limit hit; 157,683 rows exist within 300 Hz of the band) |
 
 Cost grows with the number of days read (about 1.7 million spots a day over all bands, read for every query because `time` is the only filter that prunes).
 A channel query stays under 0.5 s and 17,000 rows at 60 days, so 30 days leaves a margin on a public server. Without a channel a callsign with several balloons can
-exceed the telemetry row limit even at 7 days; the card then says the result is cut off.
+exceed the telemetry row limit even at 7 days; the card then says the result is cut off. A frequency window does not help: nearly every row lies within 300 Hz of the band, and a narrower
+window would drop receivers with large calibration errors.
 Row limits are 40,000 (regular) and 120,000 (telemetry), newest rows first. If a limit is hit the card says so, and the oldest part of the range is missing.
 A range that ended more than 2 days ago cannot change (late uploads included), so the proxy caches it for 24 hours and the page stops polling it for a day. A range that touches
 the last 2 days is cached for 5 minutes. The cache key holds the call, band, channel, id13 and the days or the dates. The two queries of a request share the heavy-query

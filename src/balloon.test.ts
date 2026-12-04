@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { distanceKm } from './geo';
 import {
+  anchorLimitKm,
   anchorTelemetryOnly,
   buildFixes,
   cleanFixes,
@@ -218,7 +219,7 @@ describe('matching with receiver calibration errors, other flights and single ca
     expect(r.fixes[0].id13).toBe('12');
   });
   it('accepts the only in-lane message with the known id13 when no receiver heard both, and flags it', () => {
-    const lane = { center: 14097060, offsets: new Map<string, number>() };
+    const lane = { center: 14097060, offsets: new Map([['B', 0]]) };
     const regular = [reg(T0, 'A', 14097060)];
     const telemetry = [tel(T0 + 120, 'B', 14097064)];
     expect(buildFixes(regular, telemetry).fixes).toHaveLength(0); // no id13 known: no guess
@@ -226,8 +227,21 @@ describe('matching with receiver calibration errors, other flights and single ca
     expect(r.fixes).toHaveLength(1);
     expect(r.fixes[0]).toMatchObject({ single: true, reporters: 1, altitudeM: 11000 });
   });
+  it('does not take the next lane\'s flight: same id13 and minute, 40 Hz away, heard by a receiver with no shared report', () => {
+    // Lanes of one id13 and minute are 40 Hz apart. Channel 7 and channel 2 on 20m share id13 00 and minute 2.
+    const other = { center: 14097060, offsets: new Map([['C', 0]]) };
+    const regular = [reg(T0, 'A', 14097058)];
+    const nextLane = [tel(T0 + 120, 'C', 14097030, { ...mine, call: '0' + mine.call.slice(1, 2) + '0' + mine.call.slice(3) })]; // 30 Hz below our lane centre
+    expect(buildFixes(regular, nextLane, { lane: other }).fixes).toHaveLength(0);
+    // A receiver with no measured offset is never trusted for a lone message, even exactly on the lane.
+    const unknown = buildFixes(regular, [tel(T0 + 120, 'Z', 14097060)], { lane: other });
+    expect(unknown.fixes).toHaveLength(0);
+    // The same message inside +-20 Hz of the corrected lane centre is accepted.
+    expect(buildFixes(regular, [tel(T0 + 120, 'C', 14097075)], { lane: other }).fixes).toHaveLength(1);
+    expect(buildFixes(regular, [tel(T0 + 120, 'C', 14097085)], { lane: other }).fixes).toHaveLength(0);
+  });
   it('does not guess when two different in-lane messages compete, or the message is out of lane', () => {
-    const lane = { center: 14097060, offsets: new Map<string, number>() };
+    const lane = { center: 14097060, offsets: new Map([['B', 0], ['C', 0]]) };
     const two = buildFixes([reg(T0, 'A', 14097060)], [tel(T0 + 120, 'B', 14097064), tel(T0 + 120, 'C', 14097062, { ...theirs, call: '1' + theirs.call.slice(1) })], { lane });
     expect(two.fixes).toHaveLength(0);
     const far = buildFixes([reg(T0, 'A', 14097060)], [tel(T0 + 120, 'B', 14097160)], { lane });
@@ -240,7 +254,7 @@ describe('matching with receiver calibration errors, other flights and single ca
 
 describe('telemetry heard without its regular message', () => {
   const T0 = 1_800_000_000 - (1_800_000_000 % 600) + 240;
-  const lane = { center: 14097060, offsets: new Map<string, number>() };
+  const lane = { center: 14097060, offsets: new Map([['DL1AAA', 0], ['G4BBB', 0]]) };
   const at = (grid4: string, grid56: string, t: number): Fix => {
     const pos = gridToLatLon(grid4, grid56);
     return { t, ...pos, grid6: grid4 + grid56.toLowerCase(), grid56, id13: '12', reporters: 2, altitudeM: 11000, tempC: 0, volts: 3.3, speedKn: 10, gpsValid: true };
@@ -266,6 +280,15 @@ describe('telemetry heard without its regular message', () => {
     expect(anchorTelemetryOnly(fixes, [msg('MM', T0 + 600 + 120)], new Set([T0, T0 + 600]), lane)).toHaveLength(0);
     expect(anchorTelemetryOnly(fixes, [msg('MM', T0 + 600 + 120, 'DL1AAA', 14097160)], new Set([T0]), lane)).toHaveLength(0); // out of lane
     expect(anchorTelemetryOnly([], [msg('MM', T0 + 600 + 120)], new Set(), lane)).toHaveLength(0);
+    // The next lane's flight (30 Hz below the centre) and a receiver without an offset are not anchored.
+    expect(anchorTelemetryOnly(fixes, [msg('MM', T0 + 600 + 120, 'DL1AAA', 14097030)], new Set([T0]), lane)).toHaveLength(0);
+    expect(anchorTelemetryOnly(fixes, [msg('MM', T0 + 600 + 120, 'NOPE')], new Set([T0]), lane)).toHaveLength(0);
+  });
+  it('keeps the anchor distance under half the grid width at the latitude', () => {
+    expect(anchorLimitKm(0)).toBeCloseTo(44.5, 0);
+    expect(anchorLimitKm(45)).toBeCloseTo(44.5, 0); // 111 km * cos(45) = 78.6 km half width, so the 45 km cap and the height decide
+    expect(anchorLimitKm(70)).toBeLessThan(31); // grids are 76 km wide at 70 N: half is 38 km
+    expect(anchorLimitKm(85)).toBeLessThan(8);
   });
   it('wraps at the date line and stays inside the poles', () => {
     expect(gridBlock('RR99')).toHaveLength(6); // north pole row has no neighbours above
@@ -401,6 +424,18 @@ describe('queries', () => {
     expect(regularSql(range, 2)).toContain("time BETWEEN '2025-11-08 00:00:00' AND '2025-11-22 23:59:59'");
     expect(regularSql(range, 2)).toContain('toMinute(time) % 10 = 2');
     expect(teleSql(range, [2], '00', false)).toContain("match(tx_sign, '^0[0-9A-Z]0[A-Z]{3}$')");
+  });
+  it('reads telemetry up to 2 minutes past the last day, so 23:58 keeps its 00:00 telemetry', () => {
+    expect(teleSql(range, [2], '00', false)).toContain("time BETWEEN '2025-11-08 00:00:00' AND toDateTime('2025-11-22 23:59:59') + 120");
+    expect(regularSql(range, 2)).toContain("AND '2025-11-22 23:59:59'");
+    expect(teleSql(p, [4], '12', false)).not.toContain('toDateTime');
+  });
+  it('does not count telemetry at the start of the first day as telemetry-only', async () => {
+    const day = Date.parse('2025-11-08T00:00:00Z') / 1000;
+    const m = encodeBasic({ grid56: 'KM', altitudeM: 9000, tempC: -30, volts: 3.8, speedKn: 10, gpsValid: true }, '00');
+    const res = await trackBalloon(range, async (sql) => (isRegular(sql) ? { data: [[day + 120, 'DL1AAA', 14097062, 'JN58'], [day + 720, 'DL1AAA', 14097062, 'JN58']] } : { data: [[day, 'DL1AAA', 14097062, m.call, m.grid4, m.powerDbm], [day + 840, 'DL1AAA', 14097062, m.call, m.grid4, m.powerDbm]] }));
+    expect(res.telemetryOnlySlots).toBe(0); // the 00:00 message answers a regular message of the day before, which is outside the range
+    expect(res.fixes).toHaveLength(1);
   });
   it('never lets unvalidated text reach the SQL', () => {
     expect(() => regularSql({ ...range, from: "2025-11-08' OR 1=1 --" })).toThrow();

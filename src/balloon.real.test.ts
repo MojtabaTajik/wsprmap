@@ -6,6 +6,7 @@ import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { trackBalloon, type BalloonResult } from './balloon';
+import { distanceKm } from './geo';
 import { CASES } from './balloon.cases';
 
 const dir = new URL('./__fixtures__/balloon/', import.meta.url);
@@ -37,7 +38,29 @@ function compare(res: BalloonResult, ref: [number, number, number, number][]) {
     expect(Math.abs(f.lon - lon)).toBeLessThan(0.001);
     expect(f.altitudeM).toBe(alt);
   }
+  checkAllFixes(res, ref);
   return matched;
+}
+
+/**
+ * Every fix between two reference points that are at most 3 hours apart must lie near the straight line between them
+ * (25 km plus half the distance between the two points). The reference has gaps, so fixes it lacks are allowed, but a
+ * fix from another flight, or a wrong grid, would be far off the track and fail here.
+ */
+function checkAllFixes(res: BalloonResult, ref: [number, number, number, number][]) {
+  let checked = 0;
+  for (const f of res.fixes) {
+    const i = ref.findIndex((r) => r[0] >= f.t - 120);
+    if (i <= 0) continue;
+    const [t0, la0, lo0] = ref[i - 1];
+    const [t1, la1, lo1] = ref[i];
+    if (t1 - t0 > 3 * 3600 || f.t < t0 - 120 || Math.abs(lo1 - lo0) > 180) continue;
+    const k = t1 === t0 ? 0 : Math.min(1, Math.max(0, (f.t - t0) / (t1 - t0)));
+    const km = distanceKm(f.lat, f.lon, la0 + (la1 - la0) * k, lo0 + (lo1 - lo0) * k);
+    expect(km, `fix at ${new Date(f.t * 1000).toISOString()} (${f.grid6}${f.single ? ', single' : ''}${f.anchored ? ', anchored' : ''})`).toBeLessThan(25 + distanceKm(la0, lo0, la1, lo1) / 2);
+    checked++;
+  }
+  expect(checked).toBeGreaterThan(ref.length / 2);
 }
 
 const mostId = (r: BalloonResult) => r.fixes[0]?.id13;
@@ -51,9 +74,9 @@ describe('real flights, 2026-12-01 to 2026-12-04', () => {
     expect(r.fixes.length).toBeGreaterThanOrEqual(67);
     expect(mostId(r)).toBe('06');
     // 46 of SondeHub's 55 points have a regular message. Most of the other 9 were heard as telemetry only: anchored on a
-    // neighbouring fix they are decoded too, and match the reference to the metre.
-    expect(compare(r, refs.GOL11)).toBeGreaterThanOrEqual(52);
-    expect(r.fixes.filter((f) => f.anchored).length).toBeGreaterThanOrEqual(6);
+    // neighbouring fix they are decoded too (from receivers with a measured offset), and match the reference to the metre.
+    expect(compare(r, refs.GOL11)).toBeGreaterThanOrEqual(49);
+    expect(r.fixes.filter((f) => f.anchored).length).toBeGreaterThanOrEqual(3);
   });
   it('GOL11 without a channel finds minute 0 on its own (it used to pick minute 6 and return nothing)', async () => {
     const r = await track('GOL11');

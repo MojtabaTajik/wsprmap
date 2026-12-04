@@ -154,12 +154,19 @@ export interface FixResult {
 export const MAX_FREQ_DIFF_HZ = 12;
 /** A transmitter counts as "in the lane" when it is this close (Hz) to the lane centre, after the receiver's own error. */
 const LANE_HZ = 40;
+/**
+ * Stricter test for telemetry accepted without a fingerprint. Lanes of one id13 and minute are only 40 Hz apart, so
+ * the next lane's flight must not pass: the receiver needs its own offset (measured from a confirmed pair of this
+ * flight) and the message must be within 20 Hz of the lane centre after that correction.
+ */
+const OWN_LANE_HZ = 20;
 
 export interface BuildOptions {
   maxDiff?: number;
   /**
    * Set once the flight's id13 is known and `tele` holds only that id13. A slot with no shared receiver then accepts
-   * the one in-lane telemetry message it has. `offsets` holds each receiver's own frequency error against `center`.
+   * the one in-lane telemetry message it has, from a receiver listed in `offsets` (its own frequency error against
+   * `center`, measured on this flight). A receiver without an offset is never trusted for this.
    */
   lane?: { center: number; offsets: Map<string, number> };
 }
@@ -211,7 +218,7 @@ export function buildFixes(regular: RegularSpot[], tele: TeleSpot[], opts: Build
     if (!fix && opts.lane) {
       // No receiver heard both messages. With the id13 known, one decodable in-lane message is unambiguous.
       const { center, offsets } = opts.lane;
-      const inLane = candidates.filter((x) => Math.abs(x.freq - center - (offsets.get(x.rx) ?? 0)) <= LANE_HZ && decodeBasic(x.call, x.grid4, x.power).ok);
+      const inLane = candidates.filter((x) => offsets.has(x.rx) && Math.abs(x.freq - center - offsets.get(x.rx)!) <= OWN_LANE_HZ && decodeBasic(x.call, x.grid4, x.power).ok);
       const keys = new Set(inLane.map(key));
       if (keys.size === 1) fix = toFix(t, regs, inLane[0], new Set(inLane.map((x) => x.rx)).size, true);
     }
@@ -282,8 +289,10 @@ export function gridBlock(grid4: string): string[] {
   return out;
 }
 
-/** An anchored position must be this close (km) to the fix it is anchored on: under half the spacing of the candidate grids, so only one grid can fit. */
+/** An anchored position must be this close (km) to the fix it is anchored on, and under half the spacing of the candidate grids so only one grid can fit. */
 const ANCHOR_MAX_KM = 45;
+/** Grids are 1 degree (111 km) tall and 2 degrees wide, which is 222 km times cos(latitude) across. Stay under 80% of half of the smaller side. */
+export const anchorLimitKm = (latDeg: number) => Math.min(ANCHOR_MAX_KM, 0.8 * Math.min(55.6, 111.2 * Math.cos((latDeg * Math.PI) / 180)));
 const ANCHOR_WINDOW_S = 600;
 
 /**
@@ -295,7 +304,7 @@ const ANCHOR_WINDOW_S = 600;
 export function anchorTelemetryOnly(fixes: Fix[], tele: TeleSpot[], haveRegular: Set<number>, lane: { center: number; offsets: Map<string, number> }): Fix[] {
   if (!fixes.length) return [];
   const slots = new Map<number, TeleSpot[]>();
-  for (const x of tele) if (!haveRegular.has(x.t - 120) && Math.abs(x.freq - lane.center - (lane.offsets.get(x.rx) ?? 0)) <= LANE_HZ) (slots.get(x.t) ?? slots.set(x.t, []).get(x.t)!).push(x);
+  for (const x of tele) if (!haveRegular.has(x.t - 120) && lane.offsets.has(x.rx) && Math.abs(x.freq - lane.center - lane.offsets.get(x.rx)!) <= OWN_LANE_HZ) (slots.get(x.t) ?? slots.set(x.t, []).get(x.t)!).push(x);
   const out: Fix[] = [];
   for (const [teleT, xs] of [...slots].sort((a, b) => a[0] - b[0])) {
     const t = teleT - 120;
@@ -314,7 +323,7 @@ export function anchorTelemetryOnly(fixes: Fix[], tele: TeleSpot[], haveRegular:
       const km = distanceKm(near.lat, near.lon, pos.lat, pos.lon);
       if (!best || km < best.km) best = { grid4: g, km, ...pos };
     }
-    if (!best || best.km > Math.min(ANCHOR_MAX_KM, (MAX_SPEED_KMH * Math.max(dt, 60)) / 3600)) continue;
+    if (!best || best.km > Math.min(anchorLimitKm(near.lat), (MAX_SPEED_KMH * Math.max(dt, 60)) / 3600)) continue;
     out.push({ ...d.t, t, lat: best.lat, lon: best.lon, grid6: best.grid4 + d.t.grid56.toLowerCase(), id13: x.call[0] + x.call[2], reporters: new Set(xs.map((y) => y.rx)).size, anchored: true });
   }
   return out;
@@ -461,9 +470,11 @@ const MIN_CANDIDATE_SLOTS = 3;
 const intOr = (n: number, d: number) => (Number.isFinite(n) ? Math.round(n) : d);
 
 /** The time condition. Dates are checked again here, so nothing but a calendar date ever reaches the SQL text. */
-function timeSql(p: BalloonParams): string {
+function timeSql(p: BalloonParams, extraSeconds = 0): string {
   if (p.from !== null && p.to !== null) {
     if (parseDate(p.from) !== p.from || parseDate(p.to) !== p.to) throw new Error('Invalid date');
+    // Telemetry follows its regular message by 2 minutes, so a regular message at 23:58 on the last day has its telemetry at 00:00.
+    if (extraSeconds) return `time BETWEEN '${p.from} 00:00:00' AND toDateTime('${p.to} 23:59:59') + ${intOr(extraSeconds, 0)}`;
     return `time BETWEEN '${p.from} 00:00:00' AND '${p.to} 23:59:59'`;
   }
   return `time > now() - INTERVAL ${intOr(p.days ?? 1, 1)} DAY`;
@@ -486,7 +497,7 @@ export function teleSql(p: BalloonParams, startMinutes: number[], id13: string |
   if (id13 && !/^[01Q][0-9]$/.test(id13)) throw new Error('Invalid id13');
   const minutes = [...new Set(startMinutes.map((m) => (intOr(m, 0) + 2) % 10))].sort((a, b) => a - b).join(', ');
   const heard = ofHeardReceivers ? ` AND rx_sign IN (SELECT rx_sign FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}')` : '';
-  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 IN (${minutes}) AND match(tx_sign, '${pat}')${heard} ORDER BY time DESC LIMIT ${TELE_LIMIT}`;
+  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE ${timeSql(p, 120)} AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 IN (${minutes}) AND match(tx_sign, '${pat}')${heard} ORDER BY time DESC LIMIT ${TELE_LIMIT}`;
 }
 
 export interface BalloonResult {
@@ -602,7 +613,9 @@ export async function trackBalloon(p: BalloonParams, run: RunQuery): Promise<Bal
   // slots would show up as "without telemetry" (or telemetry without a regular message) just because of the cut.
   const regCut = regRows.length >= REGULAR_LIMIT ? regAll[0].t + 1 : -Infinity; // the oldest slot of a cut-off list may be incomplete
   const teleCut = teleRows.length >= TELE_LIMIT && teleAll.length ? teleAll[0].t - 120 + 1 : -Infinity;
-  const from = Math.max(regCut, teleCut);
+  // A telemetry message at 00:00 of the first day belongs to a regular message of the day before, which was not read.
+  const rangeStart = p.from ? Date.parse(`${p.from}T00:00:00Z`) / 1000 : -Infinity;
+  const from = Math.max(regCut, teleCut, rangeStart);
 
   const runs = minutes.map((m) =>
     analyzeMinute(
