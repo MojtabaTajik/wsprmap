@@ -223,7 +223,7 @@ describe('app', () => {
         'call=KM4VXF&band=14&channel=7&from=2026-12-01&to=2026-12-05', // to in the future
         'call=KM4VXF&band=14&from=2007-12-30&to=2008-01-02', // before the data starts
         'call=KM4VXF&band=14&from=2025-11-01&to=2025-11-08', // 8 days without a channel
-        'call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-12-01', // 31 days with a channel
+        'call=KM4VXF&band=14&channel=7&from=2024-11-30&to=2025-11-30', // 366 days with a channel
         'call=KM4VXF&band=14&channel=600&from=2025-11-08&to=2025-11-09',
         'call=KM4VXF&band=14&channel=7&id13=06&from=2025-11-08&to=2025-11-09', // channel 7 is id13 00
         'call=KM4VXF&band=14&channel=7e1&from=2025-11-08&to=2025-11-09',
@@ -234,9 +234,10 @@ describe('app', () => {
       ];
       for (const [i, q] of bad.entries()) expect((await get(app, `/api/balloon?${q}`, `9.9.9.${i}`)).status, q).toBe(400);
       expect(sqls).toHaveLength(0);
-      // The same range is fine for a channel and up to 30 days, and without a channel up to 7.
+      // The same range is fine for a channel and up to 365 days, and without a channel up to 7.
       expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-11-30', '8.8.8.1')).status).toBe(200);
       expect((await get(app, '/api/balloon?call=KM4VXF&band=14&from=2025-11-02&to=2025-11-08', '8.8.8.2')).status).toBe(200);
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2024-12-01&to=2025-11-30', '8.8.8.3')).status).toBe(200);
     });
     it('keeps the old days parameter working, and ignores it when dates are given', async () => {
       const { app, sqls } = mock();
@@ -270,6 +271,50 @@ describe('app', () => {
       t += 2 * 3600_000;
       expect((await get(app, settled)).headers.get('x-cache')).not.toBe('HIT');
       expect(sqls.length).toBeGreaterThan(4);
+    });
+    it('refreshes a long range that touches now every 30 minutes, not 5', async () => {
+      let t = NOW;
+      const { app } = mock(() => t);
+      const open = '/api/balloon?call=KM4VXF&band=14&channel=7&from=2026-01-01';
+      await get(app, open);
+      t += 6 * 60_000;
+      expect((await get(app, open)).headers.get('x-cache')).toBe('HIT');
+      t += 24 * 60_000; // exactly one poll period (15 cycles of 2 minutes) after the first request
+      expect((await get(app, open)).headers.get('x-cache')).not.toBe('HIT');
+    });
+    it('expires a short open range before the next 10 minute poll', async () => {
+      let t = NOW;
+      const { app } = mock(() => t);
+      const open = '/api/balloon?call=KM4VXF&band=14&channel=7&from=2026-12-01';
+      await get(app, open);
+      t += 10 * 60_000;
+      expect((await get(app, open)).headers.get('x-cache')).not.toBe('HIT');
+    });
+    it('does not use up a long-range slot when the request is refused for another reason', async () => {
+      let t = NOW;
+      const { app, sqls } = mock(() => t);
+      const year = (from: string) => `/api/balloon?call=KM4VXF&band=14&channel=7&from=${from}&to=2025-11-30`;
+      // Seven misses a minute are allowed per client. After them the year searches are refused by the miss limit, not by the long limit.
+      for (let i = 1; i <= 7; i++) expect((await get(app, `/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-0${i}&to=2025-11-0${i}`, '6.6.6.6')).status).toBe(200);
+      for (let i = 1; i <= 2; i++) expect((await get(app, year(`2024-12-0${i}`), '6.6.6.6')).status).toBe(429);
+      expect(sqls).toHaveLength(14);
+      t += 61_000; // the miss window is over, the 10 minute long window is not
+      for (let i = 1; i <= 3; i++) expect((await get(app, year(`2024-12-0${i}`), '6.6.6.6')).status, String(i)).toBe(200); // all 3 slots are still free
+      expect((await get(app, year('2024-12-04'), '6.6.6.6')).status).toBe(429);
+    });
+    it('limits long ranges per client, without draining the shared budget or touching short ranges', async () => {
+      const { app, sqls } = mock();
+      const year = (from: string) => `/api/balloon?call=KM4VXF&band=14&channel=7&from=${from}&to=2025-11-30`;
+      for (const [i, from] of ['2024-12-01', '2024-12-02', '2024-12-03'].entries()) expect((await get(app, year(from), '7.7.7.7')).status, String(i)).toBe(200);
+      expect((await get(app, year('2024-12-01'), '7.7.7.7')).headers.get('x-cache')).toBe('HIT'); // a hit does not count
+      const r = await get(app, year('2024-12-04'), '7.7.7.7');
+      expect(r.status).toBe(429);
+      expect((await r.json()).error).toMatch(/3 every 10 minutes/);
+      expect(sqls).toHaveLength(6);
+      expect((await get(app, year('2024-12-04'), '7.7.7.8')).status).toBe(200); // another client
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-11-30', '7.7.7.7')).status).toBe(200); // 30 days
+      // Each year search costs the shared bucket 2 tokens, the same as a short one, so other lookups still pass.
+      expect((await get(app, '/api/call?call=K1ABC&window=24h', '7.7.7.9')).status).toBe(200);
     });
   });
   it('station aggregate endpoint: exact totals, sanitized, cached', async () => {
