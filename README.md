@@ -189,8 +189,7 @@ Implemented from the QRP Labs U4B and Traquito "Basic Telemetry" documents (`src
 
 **Channel map.** `channelDetails(band, channel)` returns the id13, the start minute and the 40 Hz lane for a band and a channel from 0 to 599.
 The channel scheme is Traquito's ([channel map help](https://traquito.github.io/channelmap/help/), [channels](https://traquito.github.io/pro/telemetry/channels/)).
-`src/channel.ts` is written from the layout those pages describe, not copied from any Traquito source file: Traquito's site code is published under
-"all rights reserved" terms, and the WsprEncoded library is AGPL-3.0, so neither can go into this MIT repository. The tests pin the example published on the
+`src/channel.ts` is an independent implementation of the layout those pages describe. The tests pin the example published on the
 [channel map API page](https://traquito.github.io/pro/telemetry/code/channelmap/) (20m, channel 123: id13 06, minute 4, 14097020 Hz) and three flights whose
 channel was confirmed on live data (10m channel 138, 20m channel 316, 30m channel 77).
 
@@ -262,7 +261,6 @@ semaphore, per-IP limits and upstream budget of the other lookups.
 - The start-minute rotation was checked on 10m, 20m and 30m only (plus the published 20m example). The other bands use the same rule, with a rotation that depends on the band's
   place in the list. 2190m, 40m, 12m, 70cm, 80m, 17m, 4m, 60m, 15m and 2m use rotation values that no real flight has confirmed yet.
 - Positions were compared with SondeHub and Traquito for five flights over a few days and for one older flight. Other bands, other trackers and non-standard timing were not.
-- The channel layout is taken from Traquito's description and its code behaviour; there is no written statement from Traquito that the formula may be reimplemented.
 - Phones, Safari and Firefox were not tried.
 
 ## How it stays light on the server and the browser
