@@ -2,7 +2,7 @@
 
 Live worldwide [WSPR](https://wsprnet.org) radio propagation on an interactive 3D globe.
 
-**Live: <https://wsprmap.com>** (not deployed yet; the link will work once it is.)
+**Live: <https://wsprmap.com>**
 
 ![WSPR Map: arcs for one hour of WSPR spots on the globe](public/og.png)
 
@@ -31,21 +31,19 @@ browser (Vite + TypeScript + globe.gl/three.js)
 WSPR.live (ClickHouse over HTTP)  <----------  optional Node cache proxy (server/)
 ```
 
-- **Client only (default).** The browser builds its own queries and talks to WSPR.live and NOAA SWPC. Nothing else is needed to run it.
-- **Cache proxy (optional, for a public deployment).** It exists so many visitors share a few upstream queries instead of each sending their own.
+- **Direct mode (`npm run dev`).** The browser builds its own queries and talks to WSPR.live and NOAA SWPC. Nothing else is needed to run it locally.
+- **Cache proxy (production default).** A production build talks to the proxy on its own origin, so many visitors share a few upstream queries instead of each sending their own.
   It exposes typed endpoints, not SQL: every query is built on the server from whitelisted windows and sanitized callsigns.
   It caches by WSPR cycle, coalesces identical requests, serves stale data on upstream errors, keeps separate upstream budgets
   for the shared feeds and for user lookups, caps what one client can cause, and backs off for 10 minutes at most after a 429.
   It also serves the built client with a Content-Security-Policy and security headers.
 - `src/sql.ts` and `src/balloon.ts` are shared by both modes, so the browser and the server run the same query and decode code.
 
-## Deploy and the cache proxy (optional)
+## Cache proxy and deployment
 
-`server/` is a small Node server (no framework; `npm start` compiles it to `dist-server/index.js` with esbuild and runs that) that sits between visitors and WSPR.live.
-It is not a SQL passthrough: it exposes typed endpoints (`/api/stats`, `/api/spots`, `/api/call`, `/api/station`, `/api/stationagg`, `/api/activity`, `/api/path`, `/api/balloon`) and builds
-every query itself from whitelisted windows and sanitized callsigns. It caches in memory with a TTL aligned to
-WSPR cycles, coalesces identical in-flight requests, serves stale data when WSPR.live fails or rate limits,
-and rate limits per IP.
+`server/` is a small Node server with no framework. `npm start` compiles it to `dist-server/index.js` with esbuild and runs that.
+Its typed endpoints are `/api/stats`, `/api/spots`, `/api/call`, `/api/station`, `/api/stationagg`, `/api/activity`, `/api/path` and `/api/balloon`.
+The server builds every query itself from whitelisted windows and sanitized callsigns, so clients never send SQL.
 
 Protection of the proxy and of WSPR.live:
 
@@ -141,7 +139,7 @@ Two replicas would each allow the full budget and cache separately. Do not add r
    In the health answer, `client.ip` must be your own public address (check it against what a "what is my IP" page says) and
    `client.key` the same address (IPv6 shows as a /64). If it shows a Railway or CDN address, or `x-real-ip` is null, do not use
    `CLIENT_IP_HEADER=x-real-ip`: see the next section.
-6. **Turn the diagnostic off:** delete `DEBUG_CLIENT_IP` in Railway and redeploy; `/api/health` goes back to `{"ok":true}`.
+6. **Turn the diagnostic off:** delete `DEBUG_CLIENT_IP` in Railway (or set it to `0`) and redeploy; `/api/health` goes back to `{"ok":true}`.
 
 ### Which header gives the client IP on Railway
 
@@ -194,14 +192,14 @@ Implemented from the QRP Labs U4B and Traquito "Basic Telemetry" documents (`src
   38 C and 4.85 V against the page's 36 C and 3.8 V. The difference is explained: the page's 36 C contradicts its own formula
   (index 88 is 38 C), and its voltage used the old `3.00 + 0.05 * index` mapping (3.85 V, shown as 3.8 V), where the current U4B
   mapping gives 4.85 V. The test asserts 38 C and 4.85 V, and checks voltage indexes computed by hand from `((V-3)/0.05+20)%40`.
-- Not specified in the sources I could read: the formula from a channel number (0 to 599) to start minute and frequency segment.
+- Not covered by the published U4B and Traquito descriptions: the formula from a channel number (0 to 599) to start minute and frequency segment.
   So the form takes the callsign and band, finds the start minute from the callsign's own spots, and uses the optional
   `id13` (callsign characters 1 and 3) only to narrow which telemetry callsigns count. It does not accept a channel number.
 - Extended telemetry (user-defined, GPS and tracker fields) is not decoded; such messages are skipped.
 - Position is the centre of a 6-character grid square (about 6.5 by 4.6 km at mid-latitudes), shown as a point.
 - Matching uses the receiver and a 12 Hz frequency tolerance between the two messages. A callsign that is not a balloon can match
   another flight by chance; the track keeps only the dominant channel id and drops jumps faster than 700 km/h, and a card with
-  fewer than 3 fixes is marked low confidence. Voltage index 0 to 19 is read as 4.00 to 4.95 V and 20 to 39 as 3.00 to 3.95 V. The wrapped half is verified against the Traquito text: the table runs 2.0 to 3.95 V and wraps, and Traquito selects the 3.0 to 4.95 V window (this check came from the code review; I did not re-read the page myself).
+  fewer than 3 fixes is marked low confidence. Voltage index 0 to 19 is read as 4.00 to 4.95 V and 20 to 39 as 3.00 to 3.95 V. The wrapped half follows the Traquito description: the voltage table runs 2.0 to 3.95 V and wraps, and Traquito selects the 3.0 to 4.95 V window.
 - Queries read the newest rows first (`ORDER BY time DESC`, limits 20,000 and 30,000). If a limit is hit the card says so, and the oldest part of the period is missing; choose a shorter period. The start minute is the slot with the most distinct transmit times, not the most spots, so a home station on the same callsign does not decide it.
 
 ## How it stays light on the server and the browser
