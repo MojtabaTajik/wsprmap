@@ -4,7 +4,8 @@ import { arcPoints, subsolarPoint, toCartesian } from './geo';
 import { ago, distParts, fmtDist, fmtSpeed, getUnit, ringLabel, setUnit, utcZ } from './format';
 import { bandInfo, bandStatus } from './bands';
 import { feedOrder } from './feed';
-import { decodeShare, encodeShare } from './share';
+import { decodeBalloonLink, decodeShare, encodeBalloonLink, encodeShare } from './share';
+import { checkBalloon, type BalloonParams } from './balloon';
 import type { Spot } from './sql';
 import { KNOWN_BANDS } from './bands';
 import { bandsSql, buildSpotsSql, callSpotsSql, isPlausibleCall, niceMod, parseStationAgg, parseStats, planSampling, sanitizeCall, stationAggSql, WINDOWS } from './sql';
@@ -203,5 +204,41 @@ describe('resolveApiMode', () => {
     expect(resolveApiMode('', false)).toEqual({ base: '', proxy: true });
     expect(resolveApiMode('http://localhost:8787/', false)).toEqual({ base: 'http://localhost:8787', proxy: true });
     expect(resolveApiMode('direct', true)).toEqual({ base: '', proxy: false });
+  });
+});
+
+describe('balloon links', () => {
+  const NOW = Date.parse('2026-12-04T10:00:00Z');
+  it('reads a Traquito dashboard link', () => {
+    const i = decodeBalloonLink('?band=20m&channel=7&callsign=KM4VXF&dtGte=2025-11-08&dtLte=2025-11-22', '')!;
+    expect(i).toMatchObject({ call: 'KM4VXF', band: 14, channel: '7', from: '2025-11-08', to: '2025-11-22' });
+    const r = checkBalloon(i, NOW);
+    expect(r).toMatchObject({ ok: true, p: { call: 'KM4VXF', band: 14, channel: 7, id13: '00', from: '2025-11-08', to: '2025-11-22', days: null } });
+  });
+  it('reads the share hash and round-trips', () => {
+    const p = (checkBalloon({ call: 'km4vxf', band: 14, channel: '7', from: '2025-11-08', to: '2025-11-22' }, NOW) as { p: BalloonParams }).p;
+    const h = encodeBalloonLink(p);
+    expect(h).toBe('v=balloon&call=KM4VXF&band=20m&channel=7&from=2025-11-08&to=2025-11-22');
+    expect((checkBalloon(decodeBalloonLink('', '#' + h)!, NOW) as { p: BalloonParams }).p).toEqual(p);
+    const q = (checkBalloon({ call: 'KR4OGH', band: 14, id13: '08', days: 3 }, NOW) as { p: BalloonParams }).p;
+    expect(encodeBalloonLink(q)).toBe('v=balloon&call=KR4OGH&band=20m&id13=08&days=3');
+    expect(encodeBalloonLink((checkBalloon({ call: 'KR4OGH', band: 28 }, NOW) as { p: BalloonParams }).p)).toBe('v=balloon&call=KR4OGH&band=10m');
+  });
+  it('ignores URLs that do not ask for the Balloon tab, and takes the query string over the hash', () => {
+    expect(decodeBalloonLink('', '')).toBeNull();
+    expect(decodeBalloonLink('?w=1h', '#w=1h&b=14&c=VK6XT')).toBeNull();
+    expect(decodeBalloonLink('?callsign=A1BCD&band=10m', '#v=balloon&call=Z9ZZZ&band=20m')).toMatchObject({ call: 'A1BCD', band: 28 });
+  });
+  it('treats everything as untrusted: bad values stay bad and are rejected by the check', () => {
+    const bad = (search: string) => checkBalloon(decodeBalloonLink(search, '')!, NOW);
+    expect(bad('?callsign=<script>alert(1)</script>&band=20m').ok).toBe(false);
+    expect(bad("?callsign=KM4VXF&band=20m'; DROP&channel=7").ok).toBe(false);
+    expect(bad('?callsign=KM4VXF&band=20m&channel=999').ok).toBe(false);
+    expect(bad('?callsign=KM4VXF&band=20m&dtGte=nope&dtLte=2025-11-22').ok).toBe(false);
+    expect(bad('?callsign=KM4VXF&band=20m&channel=7&dtGte=2025-11-01&dtLte=2026-12-30').ok).toBe(false); // future
+    expect(bad('?callsign=KM4VXF&band=99m').ok).toBe(false);
+    expect(bad('?callsign=KM4VXF&band=' + 'x'.repeat(5000)).ok).toBe(false);
+    expect(bad('?callsign=' + 'A1'.repeat(500)).ok).toBe(false);
+    expect(bad('?callsign=KM4VXF').ok).toBe(true); // Traquito's default band is 20m
   });
 });

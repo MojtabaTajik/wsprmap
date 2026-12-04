@@ -8,9 +8,9 @@ import { MAX_ARCS } from './config';
 import { ago, countTo, distParts, escapeHtml, fmtCompact, fmtDist, fmtInt, fmtSpeed, getUnit, ringLabel, setUnit, snrText, utcClock, utcZ, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
-import { BALLOON_DAYS, knToKmh, parseId13, parseSavedBalloon, validateBalloon, type BalloonResult } from './balloon';
+import { BALLOON_DAYS, checkBalloon, isSettled, knToKmh, parseSavedBalloon, type BalloonParams, type BalloonResult } from './balloon';
 import { DX_KM, feedOrder } from './feed';
-import { decodeShare, encodeShare } from './share';
+import { decodeBalloonLink, decodeShare, encodeBalloonLink, encodeShare } from './share';
 import { initPathExplorer } from './pathui';
 import { initSpaceStrip } from './spacebar';
 import { filterByDirection, loadCall, ownPosition, polarPoints, polarRadius, polarXY, ringDistances, saveCall, sectorCounts, summarize, viewFromAgg, viewFromSample, type Direction, type StationView } from './station';
@@ -76,7 +76,16 @@ if (shared.solo.length) solo = new Set(shared.solo);
 let pendingCall = shared.call;
 /** Keep the address bar in step with the Explore view so the page can be shared. */
 function syncHash() {
-  if (view !== 'global') return;
+  if (view === 'balloon' && balloon) {
+    // The balloon request, in names a Traquito link also uses. A query string that opened the page is replaced by it.
+    const p = balloonParams(balloon, balloonWin);
+    if (p) history.replaceState(null, '', `${location.pathname}#${encodeBalloonLink(p)}`);
+    return;
+  }
+  if (view !== 'global') {
+    if (location.hash || location.search) history.replaceState(null, '', location.pathname);
+    return;
+  }
   const h = encodeShare({ win: poller.win.id, solo: solo ? [...solo] : [], call: selected }, WINDOWS[0].id);
   history.replaceState(null, '', h ? `#${h}` : location.pathname + location.search);
 }
@@ -89,7 +98,7 @@ const loadStation = (call: string) => async (w: TimeWindow, signal: AbortSignal)
 const poller = new Poller<Loaded>(
   {
     loading() {
-      showOverlay('Tuning in', view === 'station' ? `Reading the last ${poller.win.label} of ${myCall} from WSPR.live` : `Reading the last ${poller.win.label} of spots from WSPR.live`);
+      showOverlay('Tuning in', view === 'station' ? `Reading the last ${poller.win.label} of ${myCall} from WSPR.live` : view === 'balloon' && balloon ? `Reading ${balloon.call} from WSPR.live` : `Reading the last ${poller.win.label} of spots from WSPR.live`);
       $('panelExplore').classList.add('loading');
       chipsEl.classList.add('stale');
       $('feed').classList.add('skeleton');
@@ -256,6 +265,7 @@ function setView(v: View) {
     if (balloon) startBalloon();
     else showBalloonForm();
   }
+  syncHash();
 }
 
 function showCallForm(error = '') {
@@ -397,35 +407,66 @@ function renderPolar(list: Spot[], call: string, rings: number[]) {
 
 // ---- Pico balloon ----
 const BALLOON_WINDOWS: TimeWindow[] = BALLOON_DAYS.map((d) => ({ id: `${d}d`, label: `${d}d`, minutes: d * 1440, bucket: 0, cycles: 5 }));
+/** Poll timing for a date range: every 5 cycles while it touches now, once a day when it is over (nothing new can arrive). */
+const RANGE_WINDOW = (settled: boolean): TimeWindow => ({ id: 'range', label: 'range', minutes: 0, bucket: 0, cycles: settled ? 720 : 5 });
 const BALLOON_KEY = 'wsprmap.balloon';
-let balloon: { call: string; band: number; id13: string | null } | null = null;
+/** What the form holds. Dates are null for a rolling period; they are never saved on the device. */
+interface BalloonSel {
+  call: string;
+  band: number;
+  id13: string | null;
+  channel: number | null;
+  from: string | null;
+  to: string | null;
+}
+let balloon: BalloonSel | null = null;
 try {
-  balloon = parseSavedBalloon(localStorage.getItem(BALLOON_KEY));
+  const saved = parseSavedBalloon(localStorage.getItem(BALLOON_KEY));
+  if (saved) balloon = { ...saved, from: null, to: null };
 } catch {
   /* storage unavailable */
 }
 let balloonWin = BALLOON_WINDOWS[0];
 let lastBalloon: BalloonResult | null = null;
-const balloonKey = () => (balloon ? `${balloon.call}:${balloon.band}:${balloon.id13 ?? ''}` : '');
+const balloonKey = () => (balloon ? `${balloon.call}:${balloon.band}:${balloon.id13 ?? ''}:${balloon.channel ?? ''}:${balloon.from ?? ''}:${balloon.to ?? ''}` : '');
 const balloonDaysEl = $('balDays');
 const balBand = $<HTMLSelectElement>('balBand');
 balBand.innerHTML = BANDS.filter((b) => b.id >= 1)
   .map((b) => `<option value="${b.id}"${b.id === 14 ? ' selected' : ''}>${b.label}</option>`)
   .join('');
+const todayUtc = () => new Date().toISOString().slice(0, 10);
 
-const loadBalloonData = (b: NonNullable<typeof balloon>) => async (w: TimeWindow, signal: AbortSignal): Promise<Loaded> => ({
-  kind: 'balloon',
-  key: `${b.call}:${b.band}:${b.id13 ?? ''}`,
-  result: await fetchBalloon({ ...b, days: w.minutes / 1440 }, signal),
-});
+/** Parameters for the query: the saved selection plus, for a rolling period, the chosen number of days. Null if it no longer checks out (a date went into the future, say). */
+function balloonParams(b: BalloonSel, w: TimeWindow): BalloonParams | null {
+  const r = checkBalloon({ call: b.call, band: b.band, id13: b.id13, channel: b.channel === null ? '' : String(b.channel), from: b.from, to: b.to, days: w.minutes / 1440 });
+  return r.ok ? r.p : null;
+}
+
+const loadBalloonData = (b: BalloonSel) => async (w: TimeWindow, signal: AbortSignal): Promise<Loaded> => {
+  const p = balloonParams(b, w);
+  if (!p) throw new ApiError('That date range is not valid any more. Change it and try again.');
+  return { kind: 'balloon', key: balloonKey(), result: await fetchBalloon(p, signal) };
+};
 
 buildSeg(balloonDaysEl, BALLOON_WINDOWS, (w) => {
-  if (w === poller.win || view !== 'balloon') return;
+  if (w === poller.win || view !== 'balloon' || balloon?.from) return;
   balloonWin = w;
   poller.setWindow(w);
   paintSeg(balloonDaysEl, BALLOON_WINDOWS.indexOf(w));
 });
 paintSeg(balloonDaysEl, 0);
+
+const balField = {
+  call: $<HTMLInputElement>('balCall'),
+  channel: $<HTMLInputElement>('balChannel'),
+  id: $<HTMLInputElement>('balId'),
+  from: $<HTMLInputElement>('balFrom'),
+  to: $<HTMLInputElement>('balTo'),
+};
+const paintBalHint = () => {
+  $('balHint').hidden = balField.channel.value.trim() !== '';
+};
+balField.channel.addEventListener('input', paintBalHint);
 
 function showBalloonForm(error = '') {
   poller.stop();
@@ -434,14 +475,19 @@ function showBalloonForm(error = '') {
   globe.setTrack(null);
   $('balloonForm').hidden = false;
   $('balloonView').hidden = true;
-  $<HTMLInputElement>('balCall').value = balloon?.call ?? '';
-  $<HTMLInputElement>('balId').value = balloon?.id13 ?? '';
+  balField.call.value = balloon?.call ?? '';
+  balField.channel.value = balloon?.channel === null || !balloon ? '' : String(balloon.channel);
+  balField.id.value = balloon && balloon.channel === null ? (balloon.id13 ?? '') : '';
+  balField.from.value = balloon?.from ?? '';
+  balField.to.value = balloon?.to ?? '';
+  balField.from.max = balField.to.max = todayUtc();
   if (balloon) balBand.value = String(balloon.band);
+  paintBalHint();
   const err = $('balError');
   err.hidden = !error;
   err.textContent = error;
   renderFeed();
-  setTimeout(() => $('balCall').focus(), 50);
+  setTimeout(() => balField.call.focus(), 50);
 }
 
 function startBalloon() {
@@ -449,28 +495,40 @@ function startBalloon() {
   $('balloonForm').hidden = true;
   $('balloonView').hidden = false;
   $('balName').textContent = balloon.call;
-  $('balSub').textContent = `${bandInfo(balloon.band).label}${balloon.id13 ? ` · channel id ${balloon.id13}` : ''}`;
+  const ranged = balloon.from !== null;
+  balloonDaysEl.hidden = ranged;
+  const ch = balloon.channel !== null ? ` · channel ${balloon.channel}` : balloon.id13 ? ` · channel id ${balloon.id13}` : '';
+  $('balSub').textContent = `${bandInfo(balloon.band).label}${ch}${ranged ? ` · ${balloon.from} to ${balloon.to} UTC` : ''}`;
   $('balStats').innerHTML = '';
   $('balNote').textContent = '';
-  poller.configure(loadBalloonData(balloon) as never, balloonWin);
+  const bp = ranged ? balloonParams(balloon, balloonWin) : null;
+  const win = ranged ? RANGE_WINDOW(!!bp && isSettled(bp)) : balloonWin;
+  if (!ranged) paintSeg(balloonDaysEl, BALLOON_WINDOWS.indexOf(balloonWin));
+  syncHash();
+  poller.configure(loadBalloonData(balloon) as never, win);
+}
+
+function rememberBalloon() {
+  if (!balloon) return;
+  try {
+    localStorage.setItem(BALLOON_KEY, JSON.stringify({ call: balloon.call, band: balloon.band, id13: balloon.id13, channel: balloon.channel }));
+  } catch {
+    /* not remembered */
+  }
 }
 
 $('balloonForm').addEventListener('submit', (e) => {
   e.preventDefault();
-  const id13 = parseId13($<HTMLInputElement>('balId').value);
-  const p = validateBalloon($<HTMLInputElement>('balCall').value, Number(balBand.value), id13, 1);
-  const err = $('balError');
-  if (!p) {
+  const r = checkBalloon({ call: balField.call.value, band: Number(balBand.value), id13: balField.id.value, channel: balField.channel.value, from: balField.from.value, to: balField.to.value, days: balloonWin.minutes / 1440 });
+  if (!r.ok) {
+    const err = $('balError');
     err.hidden = false;
-    err.textContent = id13 === undefined ? 'The channel id is two characters: 0, 1 or Q, then a digit (for example 06 or Q6). Leave it empty if unsure.' : 'Enter the flight callsign: 3 to 12 letters and digits, with at least one of each.';
+    err.textContent = r.error;
     return;
   }
-  balloon = { call: p.call, band: p.band, id13: p.id13 };
-  try {
-    localStorage.setItem(BALLOON_KEY, JSON.stringify(balloon));
-  } catch {
-    /* not remembered */
-  }
+  const p = r.p;
+  balloon = { call: p.call, band: p.band, id13: p.id13, channel: p.channel, from: p.from, to: p.to };
+  rememberBalloon();
   startBalloon();
 });
 $('balChange').addEventListener('click', () => showBalloonForm());
@@ -485,16 +543,20 @@ function applyBalloon(r: BalloonResult, mode: 'stagger' | 'new') {
   if (last && mode === 'stagger') globe.focus(last.lat, last.lon, 2.1);
   const freq = r.freqHz ? ` · ${(r.freqHz / 1e6).toFixed(4)} MHz` : '';
   const id = last ? ` · channel id ${escapeHtml(last.id13)}` : '';
-  $('balSub').innerHTML = `${escapeHtml(bandInfo(r.band).label)}${r.startMinute !== null ? ` · starts at :${String(r.startMinute).padStart(2, '0')}` : ''}${freq}${id}`;
-  const days = r.days;
-  const trunc = r.truncated ? ' <b>Too much data:</b> only the newest part of the period was read. Choose a shorter period.' : '';
+  const chan = r.channel !== null ? ` · channel ${r.channel}` : '';
+  const range = r.from ? ` · ${escapeHtml(r.from)} to ${escapeHtml(r.to ?? '')} UTC` : '';
+  $('balSub').innerHTML = `${escapeHtml(bandInfo(r.band).label)}${chan}${r.startMinute !== null ? ` · starts at :${String(r.startMinute).padStart(2, '0')}` : ''}${freq}${id}${range}`;
+  const period = r.from ? `from ${escapeHtml(r.from)} to ${escapeHtml(r.to ?? '')} (UTC)` : `in the last ${r.days} day${r.days && r.days > 1 ? 's' : ''}`;
+  const trunc = r.truncated ? ` <b>Too much data:</b> a query hit its row limit, so only the newest part of the ${r.from ? 'range' : 'period'} was read. Choose a ${r.from ? 'shorter range' : 'shorter period'}.` : '';
+  // Without a channel, the callsign may fly several balloons on this band, one per start minute.
+  const others = r.otherMinutes?.length ? ` This callsign also sent on other start minutes (${r.otherMinutes.map((m) => `:${String(m.minute).padStart(2, '0')} gave ${fmtInt(m.fixes)} fixes`).join(', ')}). Enter the channel number to pick one flight.` : '';
   if (!last) {
     $('balStats').innerHTML = '';
     $('altChart').innerHTML = '';
     $('altNote').textContent = '';
     $('balNote').innerHTML = r.regularSlots
-      ? `<b>No telemetry matched.</b> ${escapeHtml(r.call)} was heard in ${fmtInt(r.regularSlots)} slots, but no decodable telemetry message from the same receivers followed. Try adding the channel id, a longer period, or check the band.${trunc}`
-      : `<b>Nothing heard.</b> No transmissions from ${escapeHtml(r.call)} on ${escapeHtml(bandInfo(r.band).label)} in the last ${days} day${days > 1 ? 's' : ''}. Check the callsign and band.`;
+      ? `<b>No telemetry matched.</b> ${escapeHtml(r.call)} was heard in ${fmtInt(r.regularSlots)} slots, but no decodable telemetry message followed.${r.channel === null ? ' Try the channel number, a longer period, or check the band.' : ' Check that the channel and band are the ones the tracker uses.'}${trunc}`
+      : `<b>Nothing heard.</b> No transmissions from ${escapeHtml(r.call)} on ${escapeHtml(bandInfo(r.band).label)}${r.channel !== null ? ` at the start minute of channel ${r.channel}` : ''} ${period}. Check the callsign, band${r.channel !== null ? ', channel' : ''} and dates.`;
     renderFeed();
     return;
   }
@@ -502,13 +564,16 @@ function applyBalloon(r: BalloonResult, mode: 'stagger' | 'new') {
   $('balStats').innerHTML = `
     <div><div class="label">Altitude</div><div class="mini">${fmtInt(last.altitudeM)}<small>m</small></div><div class="sub">${fmtInt(last.altitudeM * 3.28084)} ft</div></div>
     <div><div class="label">Speed</div><div class="mini">${getUnit() === 'mi' ? fmtInt(kmh / 1.609344) : fmtInt(kmh)}<small>${getUnit() === 'mi' ? 'mph' : 'km/h'}</small></div><div class="sub">${last.speedKn} kn${last.speedKn >= 82 ? ' (max of scale)' : ''}</div></div>
-    <div><div class="label">Last fix</div><div class="mini">${ago(last.t)}<small>ago</small></div><div class="sub">${utcClock(last.t)} UTC</div></div>
+    <div><div class="label">Last fix</div><div class="mini">${ago(last.t)}<small>ago</small></div><div class="sub">${new Date(last.t * 1000).toISOString().slice(0, 10)} ${utcClock(last.t)} UTC</div></div>
     <div><div class="label">Position</div><div class="mini mono" style="font-size:15px">${escapeHtml(last.grid6)}</div><div class="sub" title="${last.lat.toFixed(3)}°, ${last.lon.toFixed(3)}° (centre of the grid square)">grid centre</div></div>
-    <div><div class="label">Temperature</div><div class="mini">${last.tempC}<small>°C</small></div><div class="sub">on board</div></div>
+    <div><div class="label">Temperature</div><div class="mini">${last.tempCapped ? '≥ ' : ''}${last.tempC}<small>°C</small></div><div class="sub">${last.tempCapped ? 'above the scale' : 'on board'}</div></div>
     <div><div class="label">Battery</div><div class="mini">${last.volts.toFixed(2)}<small>V</small></div><div class="sub">${last.gpsValid ? 'GPS lock' : 'no GPS lock'}</div></div>`;
   drawAltitude(r);
   const low = r.fixes.length < 3 ? '<b>Low confidence.</b> Only a few fixes matched, and a callsign that is not a balloon can match another flight by chance. ' : '';
-  $('balNote').innerHTML = `${low}${fmtInt(r.fixes.length)} fixes from ${fmtInt(r.regularSlots)} transmit slots (${fmtInt(r.partialSlots)} without telemetry). Height on the globe is exaggerated. <span title="Slots where a telemetry message was decoded, or was heard without its regular message">Telemetry frames: ${fmtInt(r.fixes.length + r.telemetryOnlySlots)}.</span>${trunc}`;
+  const anchored = r.fixes.filter((f) => f.anchored).length;
+  const anchoredNote = anchored ? ` ${fmtInt(anchored)} had no regular message heard; their grid comes from the neighbouring fix.` : '';
+  const hint = r.channel === null && r.fixes.length ? ' A channel number makes tracking faster and more reliable.' : '';
+  $('balNote').innerHTML = `${low}${fmtInt(r.fixes.length)} fixes from ${fmtInt(r.regularSlots)} transmit slots (${fmtInt(r.partialSlots)} without telemetry).${anchoredNote} Height on the globe is exaggerated. <span title="Slots where a telemetry message was decoded, or was heard without its regular message">Telemetry frames: ${fmtInt(r.fixes.length + r.telemetryOnlySlots)}.</span>${others}${hint}${trunc}`;
   renderFeed();
 }
 
@@ -544,8 +609,8 @@ function renderBalloonFeed() {
     .map((f) => {
       const k = Math.min(1, f.altitudeM / 14000);
       const c = `color-mix(in srgb, #ffe066 ${Math.round(k * 100)}%, #38bdf8)`;
-      return `<li class="fix" data-fix="${f.t}" style="--c:${c}"><span class="dot"></span><span class="calls">${escapeHtml(f.grid6)}</span><span class="ago">${utcZ(f.t)}</span>
-        <span class="meta">${fmtInt(f.altitudeM)} m · ${fmtSpeed(knToKmh(f.speedKn))} · ${f.reporters} rx</span></li>`;
+      return `<li class="fix" data-fix="${f.t}" style="--c:${c}"><span class="dot"></span><span class="calls">${escapeHtml(f.grid6)}</span><span class="ago">${balloon?.from ? `${new Date(f.t * 1000).toISOString().slice(5, 10)} ` : ''}${utcZ(f.t)}</span>
+        <span class="meta">${fmtInt(f.altitudeM)} m · ${fmtSpeed(knToKmh(f.speedKn))} · ${f.reporters} rx${f.anchored ? ' · telemetry only' : f.single ? ' · lane match' : ''}</span></li>`;
     })
     .join('');
 }
@@ -1044,4 +1109,19 @@ document.addEventListener('visibilitychange', () => poller.setHidden(document.hi
 initSpaceStrip($('space'));
 initPathExplorer(globe);
 poller.hidden = document.hidden;
-poller.start();
+// A link such as ?band=20m&channel=7&callsign=KM4VXF&dtGte=2025-11-08&dtLte=2025-11-22, or a shared #v=balloon hash, opens the Balloon tab.
+const link = decodeBalloonLink(location.search, location.hash);
+if (link) {
+  const r = checkBalloon(link);
+  if (r.ok) {
+    balloon = { call: r.p.call, band: r.p.band, id13: r.p.id13, channel: r.p.channel, from: r.p.from, to: r.p.to };
+    setView('balloon');
+  } else {
+    // Show the form, filled in with what was valid, and say what is wrong.
+    balloon = null;
+    setView('balloon');
+    const call = sanitizeCall(link.call);
+    balloon = { call: isPlausibleCall(call) ? call : '', band: Number.isFinite(link.band) && link.band >= 1 ? link.band : 14, id13: null, channel: null, from: null, to: null };
+    showBalloonForm(r.error);
+  }
+} else poller.start();
