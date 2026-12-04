@@ -6,6 +6,7 @@
 // A flight sends a normal WSPR message (callsign, 4-char grid, power) in its start minute and, two
 // minutes later, a telemetry message whose callsign, grid and power fields carry packed data.
 import { KNOWN_BANDS } from './bands';
+import { channelDetails } from './channel';
 import { distanceKm } from './geo';
 import { sanitizeCall, isPlausibleCall } from './sql';
 
@@ -22,6 +23,8 @@ export interface Telemetry {
   volts: number;
   speedKn: number;
   gpsValid: boolean;
+  /** The temperature index was 90 or 91, beyond the 39 C top of the scale: `tempC` is then 40 and means "40 C or more". */
+  tempCapped?: boolean;
 }
 
 export type DecodeResult = { ok: true; t: Telemetry } | { ok: false; reason: 'format' | 'range' | 'extended' };
@@ -57,7 +60,9 @@ export function decodeBasic(call: string, grid4: string, powerDbm: number): Deco
   const voltIdx = n2 % 40;
   const tempIdx = Math.floor(n2 / 40);
   if (hdr !== 1) return { ok: false, reason: 'extended' }; // HdrTelemetryType 1 = standard
-  if (tempIdx >= 90) return { ok: false, reason: 'range' };
+  // The scale runs from -50 C (index 0) to 39 C (index 89). Grid and power can still carry 90 and 91; the position,
+  // altitude and speed of such a message are valid, so keep the fix and flag the temperature.
+  const tempCapped = tempIdx >= 90;
 
   // Voltage: index 0..39 is 2.0 V + 0.05 V steps, and Traquito reads it in the 3.0-4.95 V window.
   let volts = 2 + voltIdx * 0.05;
@@ -68,10 +73,11 @@ export function decodeBasic(call: string, grid4: string, powerDbm: number): Deco
     t: {
       grid56: ch26(Math.floor(sub / 24)) + ch26(sub % 24),
       altitudeM: altIdx * 20,
-      tempC: tempIdx - 50,
+      tempC: tempCapped ? 40 : tempIdx - 50,
       volts: Math.round(volts * 100) / 100,
       speedKn: speedIdx * 2,
       gpsValid: gps === 1,
+      ...(tempCapped ? { tempCapped: true } : {}),
     },
   };
 }
@@ -103,6 +109,7 @@ export function gridToLatLon(grid4: string, grid56: string): { lat: number; lon:
   return { lat, lon };
 }
 
+
 // ---- Matching regular messages to telemetry messages ----
 
 export interface RegularSpot {
@@ -130,6 +137,10 @@ export interface Fix extends Telemetry {
   id13: string;
   /** Receivers whose regular and telemetry reports matched on frequency. */
   reporters: number;
+  /** Accepted without a shared receiver: the only in-lane telemetry message of the slot with the flight's id13. */
+  single?: true;
+  /** No regular message was heard in this slot: the 4-character grid was taken from the nearest fix within 10 minutes. */
+  anchored?: true;
 }
 
 export interface FixResult {
@@ -141,6 +152,28 @@ export interface FixResult {
 }
 
 export const MAX_FREQ_DIFF_HZ = 12;
+/** A transmitter counts as "in the lane" when it is this close (Hz) to the lane centre, after the receiver's own error. */
+const LANE_HZ = 40;
+
+export interface BuildOptions {
+  maxDiff?: number;
+  /**
+   * Set once the flight's id13 is known and `tele` holds only that id13. A slot with no shared receiver then accepts
+   * the one in-lane telemetry message it has. `offsets` holds each receiver's own frequency error against `center`.
+   */
+  lane?: { center: number; offsets: Map<string, number> };
+}
+
+const key = (x: TeleSpot) => `${x.call}|${x.grid4}|${x.power}`;
+
+function toFix(t: number, regs: RegularSpot[], x: TeleSpot, reporters: number, single: boolean): Fix | null {
+  const d = decodeBasic(x.call, x.grid4, x.power);
+  if (!d.ok) return null;
+  const grid4 = mostCommon(regs.map((r) => r.grid4));
+  if (!/^[A-R]{2}[0-9]{2}$/.test(grid4)) return null;
+  const pos = gridToLatLon(grid4, d.t.grid56);
+  return { ...d.t, t, ...pos, grid6: grid4 + d.t.grid56.toLowerCase(), id13: x.call[0] + x.call[2], reporters, ...(single ? { single: true as const } : {}) };
+}
 
 /**
  * Pair each regular slot with the telemetry slot two minutes later. A telemetry message belongs to the
@@ -148,7 +181,8 @@ export const MAX_FREQ_DIFF_HZ = 12;
  * calibration errors are the same for both, so the difference stays small even when the absolute
  * frequency is off. The telemetry message with the most such receivers wins the slot.
  */
-export function buildFixes(regular: RegularSpot[], tele: TeleSpot[], maxDiff = MAX_FREQ_DIFF_HZ): FixResult {
+export function buildFixes(regular: RegularSpot[], tele: TeleSpot[], opts: BuildOptions = {}): FixResult {
+  const maxDiff = opts.maxDiff ?? MAX_FREQ_DIFF_HZ;
   const regBySlot = new Map<number, RegularSpot[]>();
   for (const r of regular) (regBySlot.get(r.t) ?? regBySlot.set(r.t, []).get(r.t)!).push(r);
   const teleBySlot = new Map<number, TeleSpot[]>();
@@ -158,25 +192,28 @@ export function buildFixes(regular: RegularSpot[], tele: TeleSpot[], maxDiff = M
   let partial = 0;
   for (const [t, regs] of [...regBySlot].sort((a, b) => a[0] - b[0])) {
     const candidates = teleBySlot.get(t + 120) ?? [];
+    const byRx = new Map<string, TeleSpot[]>();
+    for (const x of candidates) (byRx.get(x.rx) ?? byRx.set(x.rx, []).get(x.rx)!).push(x);
     const votes = new Map<string, { x: TeleSpot; rxs: Set<string> }>();
     for (const r of regs) {
-      for (const x of candidates) {
-        if (x.rx !== r.rx || Math.abs(x.freq - r.freq) > maxDiff) continue;
-        const key = `${x.call}|${x.grid4}|${x.power}`;
-        const v = votes.get(key) ?? votes.set(key, { x, rxs: new Set() }).get(key)!;
+      for (const x of byRx.get(r.rx) ?? []) {
+        if (Math.abs(x.freq - r.freq) > maxDiff) continue;
+        const k = key(x);
+        const v = votes.get(k) ?? votes.set(k, { x, rxs: new Set() }).get(k)!;
         v.rxs.add(r.rx);
       }
     }
-    const ranked = [...votes.values()].sort((a, b) => b.rxs.size - a.rxs.size);
     let fix: Fix | null = null;
-    for (const v of ranked) {
-      const d = decodeBasic(v.x.call, v.x.grid4, v.x.power);
-      if (!d.ok) continue;
-      const grid4 = mostCommon(regs.map((r) => r.grid4));
-      if (!/^[A-R]{2}[0-9]{2}$/.test(grid4)) continue;
-      const pos = gridToLatLon(grid4, d.t.grid56);
-      fix = { ...d.t, t, ...pos, grid6: grid4 + d.t.grid56.toLowerCase(), id13: v.x.call[0] + v.x.call[2], reporters: v.rxs.size };
-      break;
+    for (const v of [...votes.values()].sort((a, b) => b.rxs.size - a.rxs.size)) {
+      fix = toFix(t, regs, v.x, v.rxs.size, false);
+      if (fix) break;
+    }
+    if (!fix && opts.lane) {
+      // No receiver heard both messages. With the id13 known, one decodable in-lane message is unambiguous.
+      const { center, offsets } = opts.lane;
+      const inLane = candidates.filter((x) => Math.abs(x.freq - center - (offsets.get(x.rx) ?? 0)) <= LANE_HZ && decodeBasic(x.call, x.grid4, x.power).ok);
+      const keys = new Set(inLane.map(key));
+      if (keys.size === 1) fix = toFix(t, regs, inLane[0], new Set(inLane.map((x) => x.rx)).size, true);
     }
     if (fix) fixes.push(fix);
     else partial++;
@@ -204,7 +241,7 @@ export function cleanFixes(fixes: Fix[]): Fix[] {
   // Longest chain in which every fix is reachable from the one before it. One bad fix, even the first,
   // is left out without taking the good track after it along. Ties go to the more recent chain.
   // Fixes 6 h or more apart are always consistent, so for those only the best chain so far matters (a running
-  // maximum); only the fixes of the last 6 h need the speed check. That keeps this near-linear on 7 days of data.
+  // maximum); only the fixes of the last 6 h need the speed check. That keeps this near-linear on long ranges.
   const len = new Array<number>(same.length).fill(1);
   const from = new Array<number>(same.length).fill(-1);
   let old = -1; // index of the longest chain among fixes at least 6 h older
@@ -230,17 +267,84 @@ function mostCommon(xs: string[]): string {
   return [...m].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
 }
 
-// ---- Queries ----
+
+/** The 3 x 3 block of 4-character grids around `grid4` (itself first). Longitude wraps, latitude stops at the poles. */
+export function gridBlock(grid4: string): string[] {
+  const lonCell = (b26(grid4[0]) * 10 + Number(grid4[2]));
+  const latCell = (b26(grid4[1]) * 10 + Number(grid4[3]));
+  const out: string[] = [];
+  for (const [dx, dy] of [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+    const x = (lonCell + dx + 180) % 180;
+    const y = latCell + dy;
+    if (y < 0 || y > 179) continue;
+    out.push(`${ch26(Math.floor(x / 10))}${ch26(Math.floor(y / 10))}${x % 10}${y % 10}`);
+  }
+  return out;
+}
+
+/** An anchored position must be this close (km) to the fix it is anchored on: under half the spacing of the candidate grids, so only one grid can fit. */
+const ANCHOR_MAX_KM = 45;
+const ANCHOR_WINDOW_S = 600;
+
+/**
+ * Telemetry heard without its regular message has the 6-character part of the position but not the 4-character grid.
+ * Take the grid from the nearest fix of the same flight within 10 minutes: of the 3 x 3 grids around it, the one whose
+ * position is nearest the fix, and only when that is within 45 km (a balloon moves less in 10 minutes, and grids are
+ * more than 100 km apart, so no other grid can fit). One in-lane message per slot, from the known id13, is required.
+ */
+export function anchorTelemetryOnly(fixes: Fix[], tele: TeleSpot[], haveRegular: Set<number>, lane: { center: number; offsets: Map<string, number> }): Fix[] {
+  if (!fixes.length) return [];
+  const slots = new Map<number, TeleSpot[]>();
+  for (const x of tele) if (!haveRegular.has(x.t - 120) && Math.abs(x.freq - lane.center - (lane.offsets.get(x.rx) ?? 0)) <= LANE_HZ) (slots.get(x.t) ?? slots.set(x.t, []).get(x.t)!).push(x);
+  const out: Fix[] = [];
+  for (const [teleT, xs] of [...slots].sort((a, b) => a[0] - b[0])) {
+    const t = teleT - 120;
+    const msgs = new Map(xs.map((x) => [key(x), x] as const));
+    if (msgs.size !== 1) continue;
+    const x = xs[0];
+    const d = decodeBasic(x.call, x.grid4, x.power);
+    if (!d.ok) continue;
+    let near = fixes[0];
+    for (const f of fixes) if (Math.abs(f.t - t) < Math.abs(near.t - t)) near = f;
+    const dt = Math.abs(near.t - t);
+    if (dt > ANCHOR_WINDOW_S) continue;
+    let best: { grid4: string; km: number; lat: number; lon: number } | null = null;
+    for (const g of gridBlock(near.grid6.slice(0, 4).toUpperCase())) {
+      const pos = gridToLatLon(g, d.t.grid56);
+      const km = distanceKm(near.lat, near.lon, pos.lat, pos.lon);
+      if (!best || km < best.km) best = { grid4: g, km, ...pos };
+    }
+    if (!best || best.km > Math.min(ANCHOR_MAX_KM, (MAX_SPEED_KMH * Math.max(dt, 60)) / 3600)) continue;
+    out.push({ ...d.t, t, lat: best.lat, lon: best.lon, grid6: best.grid4 + d.t.grid56.toLowerCase(), id13: x.call[0] + x.call[2], reporters: new Set(xs.map((y) => y.rx)).size, anchored: true });
+  }
+  return out;
+}
+
+// ---- Parameters ----
 
 export interface BalloonParams {
   call: string;
   band: number;
-  /** Optional two-character channel id (first and third telemetry callsign characters), e.g. "06" or "Q6". */
+  /** Two-character channel id (first and third telemetry callsign characters), e.g. "06" or "Q6". Set from the channel when there is one. */
   id13: string | null;
-  days: number;
+  /** Channel number 0 to 599 on the band: gives the start minute, the lane and the id13. */
+  channel: number | null;
+  /** Rolling period ending now. Null when the range is given as dates. */
+  days: number | null;
+  /** Calendar days in UTC, both ends included (YYYY-MM-DD). Null when the period is rolling. */
+  from: string | null;
+  to: string | null;
 }
 
 export const BALLOON_DAYS = [1, 3, 7];
+/** Longest date range: without a channel the queries are broad (all minutes, every telemetry callsign shape), with one they are narrow. */
+export const MAX_RANGE_DAYS = 7;
+export const MAX_RANGE_DAYS_CHANNEL = 30;
+/** The first day WSPR.live has spots for (its oldest rows are from 2008). */
+export const DATA_START = '2008-01-01';
+/** A range that ended this long ago no longer changes (late uploads included). */
+const SETTLE_MS = 48 * 3600 * 1000;
+const DAY_MS = 86400000;
 
 export function parseId13(text: string | null | undefined): string | null | undefined {
   const t = (text ?? '').trim().toUpperCase();
@@ -248,37 +352,150 @@ export function parseId13(text: string | null | undefined): string | null | unde
   return /^[01Q][0-9]$/.test(t) ? t : undefined; // undefined = invalid
 }
 
-export function validateBalloon(call: string, band: number, id13: string | null | undefined, days: number): BalloonParams | null {
-  const c = sanitizeCall(call);
-  if (!isPlausibleCall(c) || c.includes('/')) return null;
-  if (!KNOWN_BANDS.has(band) || band < 1) return null;
-  if (id13 === undefined) return null;
-  if (!BALLOON_DAYS.includes(days)) return null;
-  return { call: c, band, id13, days };
+/** Channel number from text: null for empty, undefined for anything but a whole number from 0 to 599. */
+export function parseChannel(text: string | null | undefined): number | null | undefined {
+  const t = (text ?? '').trim();
+  if (t === '') return null;
+  if (!/^[0-9]{1,3}$/.test(t)) return undefined;
+  const n = Number(t);
+  return n <= 599 ? n : undefined;
 }
+
+/**
+ * A calendar date from text: null for empty, undefined when invalid. Accepts YYYY-MM-DD, and a trailing time
+ * (as in Traquito's dtGte links) is dropped.
+ */
+export function parseDate(text: string | null | undefined): string | null | undefined {
+  const t = (text ?? '').trim();
+  if (t === '') return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2})?Z?)?$/.exec(t);
+  if (!m) return undefined;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const iso = d.toISOString().slice(0, 10);
+  return iso === `${m[1]}-${m[2]}-${m[3]}` ? iso : undefined; // rejects 2025-02-30 and the like
+}
+
+export interface BalloonInput {
+  call: string;
+  band: number;
+  /** Text as typed or as found in a URL. Empty or absent means not given. */
+  id13?: string | null;
+  channel?: string | null;
+  days?: number | null;
+  from?: string | null;
+  to?: string | null;
+}
+
+export type BalloonCheck = { ok: true; p: BalloonParams } | { ok: false; error: string };
+
+const today = (now: number) => new Date(now).toISOString().slice(0, 10);
+const dayNumber = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / DAY_MS;
+
+/** Check and normalise balloon parameters. Everything that reaches a query passes through here. */
+export function checkBalloon(i: BalloonInput, now = Date.now()): BalloonCheck {
+  const bad = (error: string): BalloonCheck => ({ ok: false, error });
+  const id13 = parseId13(i.id13);
+  const channel = parseChannel(i.channel);
+  const from = parseDate(i.from);
+  const toText = parseDate(i.to);
+  const c = sanitizeCall(i.call);
+  if (!isPlausibleCall(c) || c.includes('/')) return bad('Enter the flight callsign: 3 to 12 letters and digits, with at least one of each.');
+  if (!KNOWN_BANDS.has(i.band) || i.band < 1) return bad('Unknown band.');
+  if (id13 === undefined) return bad('The channel id is two characters: 0, 1 or Q, then a digit (for example 06 or Q6). Leave it empty if unsure.');
+  if (channel === undefined) return bad('The channel is a whole number from 0 to 599.');
+  if (from === undefined || toText === undefined) return bad('Dates are year-month-day, for example 2025-11-08.');
+  let resolved = id13;
+  if (channel !== null) {
+    const d = channelDetails(i.band, channel);
+    if (!d) return bad('That band has no channel map.');
+    if (id13 !== null && id13 !== d.id13) return bad(`Channel ${channel} on this band uses channel id ${d.id13}, not ${id13}. Leave the channel id empty.`);
+    resolved = d.id13;
+  }
+  const base = { call: c, band: i.band, id13: resolved, channel };
+  if (from === null && toText === null) {
+    const days = i.days ?? 1;
+    if (!BALLOON_DAYS.includes(days)) return bad('Period must be 1, 3 or 7 days.');
+    return { ok: true, p: { ...base, days, from: null, to: null } };
+  }
+  if (from === null) return bad('Give a From date as well as the To date.');
+  const end = toText ?? today(now);
+  const max = channel !== null ? MAX_RANGE_DAYS_CHANNEL : MAX_RANGE_DAYS;
+  if (from < DATA_START) return bad(`WSPR.live has no spots before ${DATA_START}.`);
+  if (end > today(now)) return bad('The To date is in the future (dates are UTC).');
+  if (from > end) return bad('The From date is after the To date.');
+  if (dayNumber(end) - dayNumber(from) + 1 > max) {
+    return bad(channel !== null ? `With a channel the range can span up to ${max} days.` : `Without a channel the range can span up to ${max} days. Add the channel number to look further back (up to ${MAX_RANGE_DAYS_CHANNEL} days).`);
+  }
+  return { ok: true, p: { ...base, days: null, from, to: end } };
+}
+
+/** Null when the parameters are not valid (`id13` undefined counts as invalid, as `parseId13` returns it). Use `checkBalloon` for the reason. */
+export function validateBalloon(call: string, band: number, id13: string | null | undefined, days: number, now = Date.now()): BalloonParams | null {
+  const r = checkBalloon({ call, band, id13: id13 === undefined ? '!' : id13, days }, now);
+  return r.ok ? r.p : null;
+}
+
+/** True when the whole range ended long enough ago that its data can no longer change. */
+export function isSettled(p: BalloonParams, now = Date.now()): boolean {
+  return p.to !== null && Date.parse(`${p.to}T23:59:59Z`) + SETTLE_MS < now;
+}
+
+/** Same parameters as a flat string map, in the names the proxy API uses. */
+export function balloonQuery(p: BalloonParams): Record<string, string> {
+  const q: Record<string, string> = { call: p.call, band: String(p.band) };
+  if (p.id13 && p.channel === null) q.id13 = p.id13;
+  if (p.channel !== null) q.channel = String(p.channel);
+  if (p.from) (q.from = p.from), (q.to = p.to!);
+  else q.days = String(p.days);
+  return q;
+}
+
+// ---- Queries ----
+
+/** Row limits of the two queries. Rows come back newest first, so a cut-off drops the oldest data. */
+export const REGULAR_LIMIT = 40000;
+export const TELE_LIMIT = 120000;
+/** Distinct slots a start minute needs before it is a candidate when the channel is not known. */
+const MIN_CANDIDATE_SLOTS = 3;
 
 const intOr = (n: number, d: number) => (Number.isFinite(n) ? Math.round(n) : d);
 
-/** Row limits of the two queries. Rows come back newest first, so a cut-off drops the oldest data. */
-export const REGULAR_LIMIT = 20000;
-export const TELE_LIMIT = 30000;
-/** Telemetry is searched this far (Hz) either side of the regular message frequency. */
-const LANE_HZ = 40;
-
-export function regularSql(p: BalloonParams): string {
-  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc FROM wspr.rx WHERE time > now() - INTERVAL ${intOr(p.days, 1)} DAY AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}' ORDER BY time DESC LIMIT ${REGULAR_LIMIT}`;
+/** The time condition. Dates are checked again here, so nothing but a calendar date ever reaches the SQL text. */
+function timeSql(p: BalloonParams): string {
+  if (p.from !== null && p.to !== null) {
+    if (parseDate(p.from) !== p.from || parseDate(p.to) !== p.to) throw new Error('Invalid date');
+    return `time BETWEEN '${p.from} 00:00:00' AND '${p.to} 23:59:59'`;
+  }
+  return `time > now() - INTERVAL ${intOr(p.days ?? 1, 1)} DAY`;
 }
 
-/** Telemetry callsigns look like 1?3???: id13 letters at positions 1 and 3, so match on that pattern only. */
-export function teleSql(p: BalloonParams, startMinute: number, freqLo: number, freqHi: number): string {
-  const pat = p.id13 ? `^${p.id13[0]}[0-9A-Z]${p.id13[1]}[A-Z]{3}$` : '^[01Q][0-9A-Z][0-9][A-Z]{3}$';
-  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE time > now() - INTERVAL ${intOr(p.days, 1)} DAY AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 = ${(intOr(startMinute, 0) + 2) % 10} AND frequency BETWEEN ${intOr(freqLo, 0)} AND ${intOr(freqHi, 0)} AND match(tx_sign, '${pat}') ORDER BY time DESC LIMIT ${TELE_LIMIT}`;
+/** Regular messages of the callsign. With a channel only its start minute is read. */
+export function regularSql(p: BalloonParams, startMinute: number | null = null): string {
+  const minute = startMinute === null ? '' : ` AND toMinute(time) % 10 = ${intOr(startMinute, 0)}`;
+  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}'${minute} ORDER BY time DESC LIMIT ${REGULAR_LIMIT}`;
+}
+
+/**
+ * Telemetry callsigns look like 1?3???: id13 letters at positions 1 and 3, so match on that pattern only. There is
+ * no frequency condition: receivers with a large calibration error report a frequency far from the lane, and the
+ * matching judges each receiver against its own regular message. Without a channel the rows are limited to
+ * receivers that heard the callsign (a subquery, so no receiver name is ever put into the SQL text).
+ */
+export function teleSql(p: BalloonParams, startMinutes: number[], id13: string | null, ofHeardReceivers: boolean): string {
+  const pat = id13 ? `^${id13[0]}[0-9A-Z]${id13[1]}[A-Z]{3}$` : '^[01Q][0-9A-Z][0-9][A-Z]{3}$';
+  if (id13 && !/^[01Q][0-9]$/.test(id13)) throw new Error('Invalid id13');
+  const minutes = [...new Set(startMinutes.map((m) => (intOr(m, 0) + 2) % 10))].sort((a, b) => a - b).join(', ');
+  const heard = ofHeardReceivers ? ` AND rx_sign IN (SELECT rx_sign FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}')` : '';
+  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 IN (${minutes}) AND match(tx_sign, '${pat}')${heard} ORDER BY time DESC LIMIT ${TELE_LIMIT}`;
 }
 
 export interface BalloonResult {
   call: string;
   band: number;
-  days: number;
+  channel: number | null;
+  days: number | null;
+  from: string | null;
+  to: string | null;
   startMinute: number | null;
   freqHz: number | null;
   /** Distinct telemetry callsigns of the matched flight (same channel id) seen in the matched slots. */
@@ -289,6 +506,8 @@ export interface BalloonResult {
   telemetryOnlySlots: number;
   /** A query hit its row limit, so the oldest part of the period is missing. */
   truncated?: boolean;
+  /** Without a channel: other start minutes that also gave fixes (the callsign may fly several balloons on the band). */
+  otherMinutes?: { minute: number; fixes: number }[];
   fixes: Fix[];
 }
 
@@ -296,72 +515,141 @@ export type RunQuery = (sql: string) => Promise<{ data: unknown[][] }>;
 
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
+interface MinuteAnalysis {
+  minute: number;
+  center: number;
+  slots: Set<number>;
+  r: FixResult;
+  fixes: Fix[];
+  /** Telemetry (all callsigns, clipped) of the minute. */
+  tele: TeleSpot[];
+  id13: string | null;
+}
+
+/**
+ * Decode one start minute. `reg` and `tele` are the regular messages of that minute and the telemetry two minutes later.
+ * A regular message counts as the flight's when it is in the lane, or when its receiver also reported a telemetry
+ * message within the frequency tolerance two minutes later (a receiver with a large calibration error reports the
+ * lane far away, but still reports both messages alike). Without an id13, the dominant id13 of the first pass is
+ * used for a second pass over the same rows, so other flights' telemetry cannot take slots from this one.
+ */
+function analyzeMinute(minute: number, reg: RegularSpot[], tele: TeleSpot[], knownCenter: number | null, id13: string | null): MinuteAnalysis {
+  let center = knownCenter;
+  if (center === null) {
+    // One vote per transmit slot, not per spot: a home station on the same call and minute is heard by many receivers
+    // in few slots. Median of the per-slot medians.
+    const bySlot = new Map<number, number[]>();
+    for (const r of reg) (bySlot.get(r.t) ?? bySlot.set(r.t, []).get(r.t)!).push(r.freq);
+    center = median([...bySlot.values()].map(median));
+  }
+  const teleAt = new Map<string, TeleSpot[]>();
+  for (const x of tele) (teleAt.get(`${x.t}|${x.rx}`) ?? teleAt.set(`${x.t}|${x.rx}`, []).get(`${x.t}|${x.rx}`)!).push(x);
+  const offsetSamples = new Map<string, number[]>();
+  const mine = reg.filter((r) => {
+    const dev = r.freq - center!;
+    const confirmed = (teleAt.get(`${r.t + 120}|${r.rx}`) ?? []).some((x) => Math.abs(x.freq - r.freq) <= MAX_FREQ_DIFF_HZ);
+    if (Math.abs(dev) > LANE_HZ && !confirmed) return false;
+    if (confirmed) (offsetSamples.get(r.rx) ?? offsetSamples.set(r.rx, []).get(r.rx)!).push(dev);
+    return true;
+  });
+  const offsets = new Map([...offsetSamples].map(([rx, d]) => [rx, median(d)] as const));
+  const ofId = (id: string) => tele.filter((x) => x.call[0] + x.call[2] === id);
+  let id = id13;
+  let r = buildFixes(mine, tele, { lane: id ? { center, offsets } : undefined });
+  if (!id && r.fixes.length) {
+    id = mostCommon(r.fixes.map((f) => f.id13));
+    r = buildFixes(mine, ofId(id), { lane: { center, offsets } });
+  }
+  const slots = new Set(mine.map((x) => x.t));
+  let fixes = cleanFixes(r.fixes);
+  if (id && fixes.length) {
+    const anchored = anchorTelemetryOnly(fixes, ofId(id), slots, { center, offsets });
+    if (anchored.length) fixes = cleanFixes([...fixes, ...anchored].sort((a, b) => a.t - b.t));
+  }
+  return { minute, center, slots, r, fixes, tele, id13: id };
+}
+
 /** Run the two queries, then match and decode. Shared by the browser (direct mode) and the proxy. */
 export async function trackBalloon(p: BalloonParams, run: RunQuery): Promise<BalloonResult> {
-  const empty: BalloonResult = { call: p.call, band: p.band, days: p.days, startMinute: null, freqHz: null, telemetryCalls: [], regularSlots: 0, partialSlots: 0, telemetryOnlySlots: 0, fixes: [] };
-  const regRows = (await run(regularSql(p))).data;
+  const ch = p.channel !== null ? channelDetails(p.band, p.channel) : null;
+  const known = ch?.id13 ?? p.id13;
+  const empty: BalloonResult = { call: p.call, band: p.band, channel: p.channel, days: p.days, from: p.from, to: p.to, startMinute: ch?.startMinute ?? null, freqHz: null, telemetryCalls: [], regularSlots: 0, partialSlots: 0, telemetryOnlySlots: 0, fixes: [] };
+  const regRows = (await run(regularSql(p, ch?.startMinute ?? null))).data;
   // Newest first from the database: put them back in time order.
-  const reg = regRows.map((r) => ({ t: Number(r[0]), rx: String(r[1]), freq: Number(r[2]), grid4: String(r[3]).slice(0, 4) })).reverse();
-  if (!reg.length) return empty;
+  const regAll = regRows.map((r) => ({ t: Number(r[0]), rx: String(r[1]), freq: Number(r[2]), grid4: String(r[3]).slice(0, 4) })).reverse();
+  if (!regAll.length) return empty;
 
-  // The start minute is the 2-minute slot of the 10-minute cycle with the most DISTINCT transmit times. Counting
-  // spots would let a callsign that is also heard from a home station, by many receivers, win the vote.
-  const times: Set<number>[] = Array.from({ length: 5 }, () => new Set());
-  for (const r of reg) times[Math.floor(r.t / 60 / 2) % 5].add(r.t);
-  const startMinute = times.reduce((best, s, i) => (s.size > times[best].size ? i : best), 0) * 2;
-  const inSlot = reg.filter((r) => Math.floor(r.t / 60) % 10 === startMinute);
-  // One vote per transmit slot, not per spot: a home station on the same call and minute is heard by many receivers
-  // in few slots. Median of the per-slot medians.
-  const bySlot = new Map<number, number[]>();
-  for (const r of inSlot) (bySlot.get(r.t) ?? bySlot.set(r.t, []).get(r.t)!).push(r.freq);
-  const f = median([...bySlot.values()].map(median));
-  // Spots far from that frequency belong to something else (the home station): out of the slots, the grid and the matching.
-  const mineAll = inSlot.filter((r) => Math.abs(r.freq - f) <= LANE_HZ);
+  // Candidate start minutes. With a channel there is one. Without, every even minute with enough distinct transmit
+  // times (counting slots, not spots: a home station on the same call is heard by many receivers in few slots);
+  // telemetry for all of them comes back from one query, and the minute that decodes the most fixes wins.
+  const regMinute = (t: number) => Math.floor(t / 60) % 10;
+  let minutes: number[];
+  if (ch) minutes = [ch.startMinute];
+  else {
+    const slots = new Map<number, Set<number>>();
+    for (const r of regAll) if (regMinute(r.t) % 2 === 0) (slots.get(regMinute(r.t)) ?? slots.set(regMinute(r.t), new Set()).get(regMinute(r.t))!).add(r.t);
+    const ranked = [...slots].sort((a, b) => b[1].size - a[1].size);
+    minutes = ranked.filter(([, s]) => s.size >= MIN_CANDIDATE_SLOTS).map(([m]) => m);
+    if (!minutes.length && ranked.length) minutes = [ranked[0][0]];
+    if (!minutes.length) return empty;
+  }
 
-  const teleRows = (await run(teleSql(p, startMinute, f - LANE_HZ, f + LANE_HZ))).data;
+  const teleRows = (await run(teleSql(p, minutes, known, !ch))).data;
   const teleAll = teleRows
     .map((r) => ({ t: Number(r[0]), rx: String(r[1]), freq: Number(r[2]), call: String(r[3]), grid4: String(r[4]), power: Number(r[5]) }))
     .reverse();
   // When a query hit its row limit it only reaches back to some time. Look at the span both cover, or older
   // slots would show up as "without telemetry" (or telemetry without a regular message) just because of the cut.
-  const regCut = regRows.length >= REGULAR_LIMIT ? reg[0].t + 1 : -Infinity; // the oldest slot of a cut-off list may be incomplete
+  const regCut = regRows.length >= REGULAR_LIMIT ? regAll[0].t + 1 : -Infinity; // the oldest slot of a cut-off list may be incomplete
   const teleCut = teleRows.length >= TELE_LIMIT && teleAll.length ? teleAll[0].t - 120 + 1 : -Infinity;
   const from = Math.max(regCut, teleCut);
-  const mine = mineAll.filter((r) => r.t >= from);
-  const tele = teleAll.filter((x) => x.t - 120 >= from);
-  const slots = new Set(mine.map((r) => r.t));
-  const r = buildFixes(mine, tele);
-  const fixes = cleanFixes(r.fixes);
+
+  const runs = minutes.map((m) =>
+    analyzeMinute(
+      m,
+      regAll.filter((r) => regMinute(r.t) === m && r.t >= from),
+      teleAll.filter((x) => regMinute(x.t) === (m + 2) % 10 && x.t - 120 >= from),
+      ch?.freqHz ?? null,
+      known,
+    ),
+  );
+  // Most fixes first, then most transmit slots.
+  runs.sort((a, b) => b.fixes.length - a.fixes.length || b.slots.size - a.slots.size);
+  const best = runs[0];
+  const others = runs.slice(1).filter((a) => a.fixes.length > 0).map((a) => ({ minute: a.minute, fixes: a.fixes.length }));
 
   // Other balloons share the lane when no channel id was given: count only the flight that matched.
-  const flightId = p.id13 ?? (fixes.length ? fixes[0].id13 : null);
-  const own = flightId ? tele.filter((x) => x.call[0] + x.call[2] === flightId) : [];
-  const calls = [...new Set(own.filter((x) => slots.has(x.t - 120)).map((x) => x.call))];
-  const telemetryOnlySlots = new Set(own.filter((x) => !slots.has(x.t - 120)).map((x) => x.t)).size;
+  const flightId = best.id13 ?? (best.fixes.length ? best.fixes[0].id13 : null);
+  const own = flightId ? best.tele.filter((x) => x.call[0] + x.call[2] === flightId) : [];
+  const calls = [...new Set(own.filter((x) => best.slots.has(x.t - 120)).map((x) => x.call))];
+  const telemetryOnlySlots = new Set(own.filter((x) => !best.slots.has(x.t - 120)).map((x) => x.t)).size;
   return {
     ...empty,
-    startMinute,
-    freqHz: f,
+    startMinute: best.minute,
+    freqHz: best.center,
     telemetryCalls: calls.slice(0, 8),
-    regularSlots: slots.size,
-    partialSlots: r.partialSlots,
+    regularSlots: best.slots.size,
+    partialSlots: best.r.partialSlots,
     telemetryOnlySlots,
     truncated: regRows.length >= REGULAR_LIMIT || teleRows.length >= TELE_LIMIT,
-    fixes,
+    ...(others.length ? { otherMinutes: others } : {}),
+    fixes: best.fixes,
   };
 }
 
 /** Ground speed in km/h from knots. */
 export const knToKmh = (kn: number) => kn * 1.852;
 
-/** Read back what was saved for the balloon form. Anything malformed is ignored. */
-export function parseSavedBalloon(text: string | null): { call: string; band: number; id13: string | null } | null {
+/** Read back what was saved for the balloon form. Anything malformed is ignored. Dates are never saved. */
+export function parseSavedBalloon(text: string | null): { call: string; band: number; id13: string | null; channel: number | null } | null {
   if (!text) return null;
   try {
-    const o = JSON.parse(text) as { call?: unknown; band?: unknown; id13?: unknown };
-    const id13 = parseId13(typeof o.id13 === 'string' ? o.id13 : '');
-    const p = validateBalloon(typeof o.call === 'string' ? o.call : '', Number(o.band), id13, 1);
-    return p ? { call: p.call, band: p.band, id13: p.id13 } : null;
+    const o = JSON.parse(text) as { call?: unknown; band?: unknown; id13?: unknown; channel?: unknown };
+    const r = checkBalloon({ call: typeof o.call === 'string' ? o.call : '', band: Number(o.band), id13: typeof o.id13 === 'string' ? o.id13 : '', channel: typeof o.channel === 'number' ? String(o.channel) : '' });
+    if (r.ok) return { call: r.p.call, band: r.p.band, id13: r.p.id13, channel: r.p.channel };
+    // A channel that is out of range is dropped rather than trusted; the rest of the entry still counts.
+    const n = checkBalloon({ call: typeof o.call === 'string' ? o.call : '', band: Number(o.band), id13: typeof o.id13 === 'string' ? o.id13 : '' });
+    return n.ok && typeof o.channel === 'number' && parseChannel(String(o.channel)) === undefined ? { call: n.p.call, band: n.p.band, id13: n.p.id13, channel: null } : null;
   } catch {
     return null;
   }
