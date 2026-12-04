@@ -272,6 +272,25 @@ describe('app', () => {
       expect((await get(app, settled)).headers.get('x-cache')).not.toBe('HIT');
       expect(sqls.length).toBeGreaterThan(4);
     });
+    it('refreshes a long range that touches now every 30 minutes, not 5', async () => {
+      let t = NOW;
+      const { app } = mock(() => t);
+      const open = '/api/balloon?call=KM4VXF&band=14&channel=7&from=2026-01-01';
+      await get(app, open);
+      t += 6 * 60_000;
+      expect((await get(app, open)).headers.get('x-cache')).toBe('HIT');
+      t += 25 * 60_000;
+      expect((await get(app, open)).headers.get('x-cache')).not.toBe('HIT');
+    });
+    it('charges a long range by its length, so shifting from by a day cannot force cheap full-year misses', async () => {
+      const { app, sqls } = mock();
+      const year = (from: string) => `/api/balloon?call=KM4VXF&band=14&channel=7&from=${from}&to=2025-11-30`;
+      expect((await get(app, year('2024-12-01'), '7.7.7.7')).status).toBe(200);
+      expect((await get(app, year('2024-12-02'), '7.7.7.7')).status).not.toBe(200); // 26 + 26 tokens do not fit in the 40 of the user bucket
+      expect(sqls).toHaveLength(2);
+      // A month costs the old 2 tokens.
+      expect((await get(app, '/api/balloon?call=KM4VXF&band=14&channel=7&from=2025-11-01&to=2025-11-30', '7.7.7.8')).status).toBe(200);
+    });
   });
   it('station aggregate endpoint: exact totals, sanitized, cached', async () => {
     const sqls: string[] = [];

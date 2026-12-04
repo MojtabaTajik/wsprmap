@@ -461,9 +461,25 @@ export function balloonQuery(p: BalloonParams): Record<string, string> {
 
 // ---- Queries ----
 
-/** Row limits of the two queries. Rows come back newest first, so a cut-off drops the oldest data. */
+/** Row limits of the two queries for ranges up to LONG_RANGE_DAYS. Rows come back newest first, so a cut-off drops the oldest data. */
 export const REGULAR_LIMIT = 40000;
 export const TELE_LIMIT = 120000;
+/** Limits for longer ranges: a busy flight sends about 290 regular rows a day, so a year needs about 106,000. */
+export const LONG_REGULAR_LIMIT = 150000;
+export const LONG_TELE_LIMIT = 250000;
+/** Ranges longer than this read more rows, refresh less often and count more against a client's query budget. */
+export const LONG_RANGE_DAYS = 30;
+
+/** Number of days a request covers, both ends included (the rolling period for `days`). */
+export function spanDays(p: BalloonParams): number {
+  return p.from !== null && p.to !== null ? dayNumber(p.to) - dayNumber(p.from) + 1 : (p.days ?? 1);
+}
+export const regularLimit = (p: BalloonParams) => (spanDays(p) > LONG_RANGE_DAYS ? LONG_REGULAR_LIMIT : REGULAR_LIMIT);
+export const teleLimit = (p: BalloonParams) => (spanDays(p) > LONG_RANGE_DAYS ? LONG_TELE_LIMIT : TELE_LIMIT);
+/** Minutes between refreshes of a range that still touches now. Used for the proxy cache time and the page's polling. */
+export const refreshMinutes = (p: BalloonParams) => (spanDays(p) > LONG_RANGE_DAYS ? 30 : 5);
+/** How many two-query lookups of 30 days a request costs: one per 30 days, at least one. */
+export const chargeWeight = (p: BalloonParams) => Math.max(1, Math.ceil(spanDays(p) / LONG_RANGE_DAYS));
 /** Distinct slots a start minute needs before it is a candidate when the channel is not known. */
 const MIN_CANDIDATE_SLOTS = 3;
 
@@ -483,7 +499,7 @@ function timeSql(p: BalloonParams, extraSeconds = 0): string {
 /** Regular messages of the callsign. With a channel only its start minute is read. */
 export function regularSql(p: BalloonParams, startMinute: number | null = null): string {
   const minute = startMinute === null ? '' : ` AND toMinute(time) % 10 = ${intOr(startMinute, 0)}`;
-  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}'${minute} ORDER BY time DESC LIMIT ${REGULAR_LIMIT}`;
+  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_loc FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}'${minute} ORDER BY time DESC LIMIT ${regularLimit(p)}`;
 }
 
 /**
@@ -497,7 +513,7 @@ export function teleSql(p: BalloonParams, startMinutes: number[], id13: string |
   if (id13 && !/^[01Q][0-9]$/.test(id13)) throw new Error('Invalid id13');
   const minutes = [...new Set(startMinutes.map((m) => (intOr(m, 0) + 2) % 10))].sort((a, b) => a - b).join(', ');
   const heard = ofHeardReceivers ? ` AND rx_sign IN (SELECT rx_sign FROM wspr.rx WHERE ${timeSql(p)} AND band = ${intOr(p.band, 0)} AND tx_sign = '${sanitizeCall(p.call)}')` : '';
-  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE ${timeSql(p, 120)} AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 IN (${minutes}) AND match(tx_sign, '${pat}')${heard} ORDER BY time DESC LIMIT ${TELE_LIMIT}`;
+  return `SELECT toUnixTimestamp(time), rx_sign, frequency, tx_sign, tx_loc, power FROM wspr.rx WHERE ${timeSql(p, 120)} AND band = ${intOr(p.band, 0)} AND toMinute(time) % 10 IN (${minutes}) AND match(tx_sign, '${pat}')${heard} ORDER BY time DESC LIMIT ${teleLimit(p)}`;
 }
 
 export interface BalloonResult {
@@ -611,8 +627,8 @@ export async function trackBalloon(p: BalloonParams, run: RunQuery): Promise<Bal
     .reverse();
   // When a query hit its row limit it only reaches back to some time. Look at the span both cover, or older
   // slots would show up as "without telemetry" (or telemetry without a regular message) just because of the cut.
-  const regCut = regRows.length >= REGULAR_LIMIT ? regAll[0].t + 1 : -Infinity; // the oldest slot of a cut-off list may be incomplete
-  const teleCut = teleRows.length >= TELE_LIMIT && teleAll.length ? teleAll[0].t - 120 + 1 : -Infinity;
+  const regCut = regRows.length >= regularLimit(p) ? regAll[0].t + 1 : -Infinity; // the oldest slot of a cut-off list may be incomplete
+  const teleCut = teleRows.length >= teleLimit(p) && teleAll.length ? teleAll[0].t - 120 + 1 : -Infinity;
   // A telemetry message at 00:00 of the first day belongs to a regular message of the day before, which was not read.
   const rangeStart = p.from ? Date.parse(`${p.from}T00:00:00Z`) / 1000 : -Infinity;
   const from = Math.max(regCut, teleCut, rangeStart);
@@ -644,7 +660,7 @@ export async function trackBalloon(p: BalloonParams, run: RunQuery): Promise<Bal
     regularSlots: best.slots.size,
     partialSlots: best.r.partialSlots,
     telemetryOnlySlots,
-    truncated: regRows.length >= REGULAR_LIMIT || teleRows.length >= TELE_LIMIT,
+    truncated: regRows.length >= regularLimit(p) || teleRows.length >= teleLimit(p),
     ...(others.length ? { otherMinutes: others } : {}),
     fixes: best.fixes,
   };

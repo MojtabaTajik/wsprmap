@@ -248,12 +248,12 @@ Measured on WSPR.live (rows read and time from the `X-ClickHouse-Summary` header
 | KJ6MEL 20m, no channel, 7 days, 4 candidate minutes | 11M + 16M | 276 ms + 272 ms | 10,234 + 120,000 (limit hit; 157,683 rows exist within 300 Hz of the band) |
 
 Cost grows with the number of days read (about 1.7 million spots a day over all bands, read for every query because `time` is the only filter that prunes).
-A channel query stays under 0.5 s and 17,000 rows at 60 days, so 30 days left a margin on a public server. The limit is now 365 days. A year on a busy band such as 20m takes a few seconds (KM4VXF 20m, channel 7, 360 days: two queries, each reading about 655M rows, 3 to 4 s in total, 11,000 telemetry rows); a quieter flight such as SQ9GOL on 10m takes under a second. Without a channel a callsign with several balloons can
+A channel query is narrow, so a long range stays affordable. A year on a busy band such as 20m takes a few seconds (KM4VXF 20m, channel 7, 360 days: two queries of 1.3 to 3 s each, every one reading about 655M rows, 11,000 telemetry rows); a quieter flight such as SQ9GOL on 10m takes under a second. Without a channel a callsign with several balloons can
 exceed the telemetry row limit even at 7 days; the card then says the result is cut off. A frequency window does not help: nearly every row lies within 300 Hz of the band, and a narrower
 window would drop receivers with large calibration errors.
-Row limits are 40,000 (regular) and 120,000 (telemetry), newest rows first. If a limit is hit the card says so, and the oldest part of the range is missing.
+Row limits are 40,000 (regular) and 120,000 (telemetry) for ranges up to 30 days, and 150,000 and 250,000 for longer ranges (a busy flight sends about 290 regular rows a day), newest rows first. If a limit is hit the card says so, and the oldest part of the range is missing.
 A range that ended more than 2 days ago cannot change (late uploads included), so the proxy caches it for 24 hours and the page stops polling it for a day. A range that touches
-the last 2 days is cached for 5 minutes. The cache key holds the call, band, channel, id13 and the days or the dates. The two queries of a request share the heavy-query
+the last 2 days is cached for 5 minutes, or for 30 minutes when it is longer than 30 days, and the page refreshes it at the same pace. A cache miss on a long range counts as one query pair for every 30 days of range against the per-client upstream budget. The cache key holds the call, band, channel, id13 and the days or the dates. The two queries of a request share the heavy-query
 semaphore, per-IP limits and upstream budget of the other lookups.
 
 **Not verified.**

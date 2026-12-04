@@ -8,7 +8,7 @@ import { MAX_ARCS } from './config';
 import { ago, countTo, distParts, escapeHtml, fmtCompact, fmtDist, fmtInt, fmtSpeed, getUnit, ringLabel, setUnit, snrText, utcClock, utcZ, watts } from './format';
 import { WsprGlobe, type Hover, type Station } from './globe';
 import { loadGlobal, Poller, type GlobalData } from './poller';
-import { BALLOON_DAYS, checkBalloon, isSettled, knToKmh, parseSavedBalloon, type BalloonParams, type BalloonResult } from './balloon';
+import { BALLOON_DAYS, checkBalloon, isSettled, knToKmh, refreshMinutes, parseSavedBalloon, type BalloonParams, type BalloonResult } from './balloon';
 import { DX_KM, feedOrder } from './feed';
 import { decodeBalloonLink, decodeShare, encodeBalloonLink, encodeShare } from './share';
 import { initPathExplorer } from './pathui';
@@ -408,8 +408,8 @@ function renderPolar(list: Spot[], call: string, rings: number[]) {
 
 // ---- Pico balloon ----
 const BALLOON_WINDOWS: TimeWindow[] = BALLOON_DAYS.map((d) => ({ id: `${d}d`, label: `${d}d`, minutes: d * 1440, bucket: 0, cycles: 5 }));
-/** Poll timing for a date range: every 5 cycles while it touches now, once a day when it is over (nothing new can arrive). */
-const RANGE_WINDOW = (settled: boolean): TimeWindow => ({ id: 'range', label: 'range', minutes: 0, bucket: 0, cycles: settled ? 720 : 5 });
+/** Poll timing for a date range: while it touches now, every 5 cycles (more for long ranges, see `refreshMinutes`); once a day when it is over (nothing new can arrive). */
+const RANGE_WINDOW = (bp: BalloonParams | null): TimeWindow => ({ id: 'range', label: 'range', minutes: 0, bucket: 0, cycles: bp && isSettled(bp) ? 720 : bp ? Math.max(5, Math.round(refreshMinutes(bp) / 2)) : 5 });
 const BALLOON_KEY = 'wsprmap.balloon';
 /** What the form holds. Dates are null for a rolling period; they are never saved on the device. */
 interface BalloonSel {
@@ -504,7 +504,7 @@ function startBalloon() {
   $('balStats').innerHTML = '';
   $('balNote').textContent = '';
   const bp = ranged ? balloonParams(balloon, balloonWin) : null;
-  const win = ranged ? RANGE_WINDOW(!!bp && isSettled(bp)) : balloonWin;
+  const win = ranged ? RANGE_WINDOW(bp) : balloonWin;
   if (!ranged) paintSeg(balloonDaysEl, BALLOON_WINDOWS.indexOf(balloonWin));
   syncHash();
   poller.configure(loadBalloonData(balloon) as never, win);

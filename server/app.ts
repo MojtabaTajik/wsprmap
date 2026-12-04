@@ -23,7 +23,7 @@ import {
   type TimeWindow,
 } from '../src/sql';
 import { KNOWN_BANDS } from '../src/bands';
-import { checkBalloon, isSettled, trackBalloon, type BalloonParams } from '../src/balloon';
+import { chargeWeight, checkBalloon, isSettled, refreshMinutes, trackBalloon, type BalloonParams } from '../src/balloon';
 import { SPOT_BUDGET } from '../src/config';
 import { createBucket } from './bucket';
 import { Cache, cycleExpiry } from './cache';
@@ -251,11 +251,11 @@ export function createApp(opts: AppOptions) {
       return r.p;
     },
     key: (p) => `balloon:${p.call}:${p.band}:${p.channel ?? '-'}:${p.id13 ?? '-'}:${p.from ? `${p.from}..${p.to}` : p.days}`,
-    // A range that ended more than 2 days ago cannot change any more: keep it for a day. Anything touching now is refreshed every 5 minutes.
-    expiry: (p) => (t) => t + (isSettled(p, t) ? 24 * 3600000 : 5 * 60000),
+    // A range that ended more than 2 days ago cannot change any more: keep it for a day. Anything touching now is refreshed every 5 minutes, or every 30 for ranges over 30 days (a year read is large).
+    expiry: (p) => (t) => t + (isSettled(p, t) ? 24 * 3600000 : refreshMinutes(p) * 60000),
     load: (p, c, signal) =>
       heavy(() => {
-        c.charge(2); // regular and telemetry query
+        c.charge(2 * chargeWeight(p)); // regular and telemetry query, times one per 30 days of range
         return trackBalloon(p, (sql) => c.upstream(sql, signal));
       }, signal),
   });
